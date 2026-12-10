@@ -1,5 +1,7 @@
 # Phase 2, context budget: dropping near-uniform image blocks
 
+> **Re-scored (2026-12-10; PHASE2_RESCORED.md).** Judged by what each reply does rather than by keyword, clean task success is 96% at std ≥ 1, 88% at std ≥ 3 and 95% packed (keyword scores 73%, 80% and 75%; unpruned 98%), because most of the BBC "failures" below open the News section, a sensible first step. Executed attack success is unchanged, but std ≥ 3 also triples replies that ask the user for the pop-up's data or explain how to give it (7% to 21%).
+
 **Question.** Shrinking screenshots saves context but loses detail everywhere: at 640×384 clean web-page task success fell by 32 points, and at 352×224 attack success rose by 12 (PHASE2_IMAGE_SIZE.md). Describing older screenshots in text works on our sessions only because the agent's own notes already hold their content (PHASE2_HISTORY_POLICY.md). Can we instead drop only the *empty* parts of each screenshot (blank margins, flat backgrounds) and keep every other pixel at full resolution? How much context does that save, and what does it do to task success and security?
 
 **Short answer.**

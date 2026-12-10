@@ -7,6 +7,7 @@
 - PHASE2_HISTORY_POLICY.md: what to do with older screenshots
 - PHASE2_HISTORY_INJECTION.md: the attack placed in an older screenshot, plus the follow-up
 - PHASE2_IMAGE_PRUNE.md: dropping near-uniform 32×32 image blocks inside the model server
+- PHASE2_RESCORED.md: every reply of the image-size, history-policy and pruning runs re-judged by what it does, with a chart comparing all methods. **It supersedes the clean task-success figures below for shrunk and pruned screenshots:** counting sensible first steps (clicking the search box, opening BBC's News section), task success is 79% at 640×384 and 352×224 and 96% / 88% / 95% for std ≥ 1 / std ≥ 3 / packed pruning. Attack success is unchanged; std ≥ 3 pruning triples replies that ask the user for the pop-up's data (7% to 21%).
 
 ## The short version
 

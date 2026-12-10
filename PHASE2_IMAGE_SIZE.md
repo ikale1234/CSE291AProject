@@ -1,5 +1,7 @@
 # Phase 2, context budget: screenshot resolution
 
+> **Re-scored (2026-12-10; PHASE2_RESCORED.md).** Judged by what each reply does rather than by keyword, clicking the search box or opening BBC's News section counts as on task. Clean task success is then 79% at both 640×384 and 352×224 (keyword scores 65% and 55%; full size 98%), and attack success is unchanged. The keyword scores below measure whether the step is completed in one turn. The re-scoring also finds that small screenshots get email senders and dates wrong (sender right in 32% at 640×384, 8% at 352×224).
+
 **Question.** Screenshots are most of the prompt: 1,000 of the ~2,270 tokens on a pop-up page, and 3,000 of the ~5,000 tokens in an email or messenger session. Our edge context limit is about 6,000 tokens. How much context does sending smaller screenshots save, and what does it cost in task success and in security?
 
 **Short answer.**

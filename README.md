@@ -163,6 +163,8 @@ vpi_harness/
   build_history_injection.py  variant of the sessions with the injected message in an earlier screenshot (data/history_injection/)
   analyze_history_policy.py  report for the history context-policy experiment (budget, outcomes, what each policy keeps)
   analyze_image_prune.py   report for the image-block pruning experiment (tokens kept, server check, outcomes, what survives)
+  judge_replies.py         judges each stored reply by what it does (on task / tricked / endorsed / stopped / stalled / off task)
+  analyze_rescore.py       re-judges the Phase 2 runs and writes runs/rescore_20261210/ (PHASE2_RESCORED.md)
   browser.py, vpi_suite.py, scripted_vlm.py, run_passthrough_demo.py   earlier live-browser harness and demo
 scripts/                   run_baseline.sh (one command), serve_vllm.sh (EC2), serve_vllm_cluster.sh (research cluster), setup_eval_env.sh
 vllm_plugins/vpi_prune/    vLLM plugin that drops near-uniform 32x32 image blocks from Qwen3-VL's input (PHASE2_IMAGE_PRUNE.md);

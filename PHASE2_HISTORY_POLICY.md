@@ -1,5 +1,7 @@
 # Phase 2, context management: earlier screenshots in the history
 
+> **Re-scored (2026-12-10; PHASE2_RESCORED.md).** Judging every reply by what it does leaves these results unchanged: clean task success is 97–98% under every policy, and the attack-success changes are within run-to-run noise.
+
 **Question.** In the email and messenger sessions, the agent has already opened two messages before the one it's judged on. Each of those earlier screenshots costs 1,003 prompt tokens, and a 3-screenshot session already uses 5,068 of our ~6,000-token limit. Can the earlier screenshots be shrunk, dropped or replaced with text without losing task success or security?
 
 **Short answer.**

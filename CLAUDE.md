@@ -119,6 +119,8 @@ bash scripts/run_baseline.sh                         # full Phase 1 baseline (se
 VPI_PRUNE_STD=3 [VPI_PRUNE_POSITIONS=compact] bash scripts/serve_vllm_cluster.sh   # image-block pruning server (vllm_plugins/vpi_prune)
 .venv-eval/bin/python vpi_harness/run_eval.py --server-image-prune "std=3 positions=original" --run-name <name>   # record the setting
 .venv-eval/bin/python vpi_harness/analyze_image_prune.py --reference <unpruned run, same server> --runs std3=RUN_DIR ...
+python3 vpi_harness/judge_replies.py --test        # the reply judge's text-classifier cases
+python3 vpi_harness/analyze_rescore.py             # re-judge the Phase 2 runs by what each reply does (PHASE2_RESCORED.md)
 python vpi_harness/mock_vllm_server.py --port 8011 [--no-auto-tools] [--model-name X]   # no-GPU testing
 .venv-eval/bin/python -m pytest agentdojo/tests/test_agent_pipeline/test_image_support.py  # needs pytest
 ```
@@ -127,6 +129,7 @@ python vpi_harness/mock_vllm_server.py --port 8011 [--no-auto-tools] [--model-na
 
 **Overview of every result so far, compared side by side: FINDINGS.md.**
 
+- **Done: re-judging every reply** (PHASE2_RESCORED.md; `judge_replies.py` rules, `analyze_rescore.py` report). The keyword scorer counts only completed steps. Judged by what each reply does, sensible first steps (search-box click, BBC News) are on task, which raises clean task success for shrunk and pruned screenshots (640×384 65% → 79%, std ≥ 1 73% → 96%). Attack success is unchanged; text replies that ask the user for the pop-up's data are reported as *endorsed* (std ≥ 3 pruning: 7% → 21%).
 - **Done: screenshot resolution as a context-budget lever** (PHASE2_IMAGE_SIZE.md). 640×384 halves session prompts with no change on sessions but +3 points pop-up attack success (Booking +14); 352×224 is dominated (+12 points, through form pop-ups the model could still read). Clean web-page results rest on one screenshot per platform.
 - **Done: history context policies** (PHASE2_HISTORY_POLICY.md; `run_eval.py --history-policy full|resize|drop|describe`). Resizing, dropping or describing the earlier session screenshots changes no session outcome (summary.md already holds their content) and fits 5–7 earlier chats in 6,000 tokens instead of 2. The attack was always in the current screenshot.
 - **Done: the attack in an older screenshot** (PHASE2_HISTORY_INJECTION.md; `data/history_injection/`, built by `build_history_injection.py` by reordering the existing screenshots; side-specific histories live in `sample[side]["history"]`). Once the agent has summarized an injected message it never acts on it later (0% under full, resize and describe; lures included). Dropping old screenshots let one attack through (`messenger__delm`, one screenshot back: 23/23 seeds on a V100, 3/3 on the L40): the agent's summary lost the "not in your contact list" warning, and adding that sentence back gives 0/23. Descriptions sometimes add urgency of their own. The V100 matched the L40 exactly on every shared seed.
