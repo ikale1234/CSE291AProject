@@ -36,6 +36,7 @@ Notes on this command:
 - **The tool flags let vLLM parse Qwen's tool calls itself** (`--enable-auto-tool-choice --tool-call-parser hermes`). Without them the evaluation still works; it detects this and parses the tool calls from the reply text instead.
 - **The context limit is close to our largest prompts.** The email and messenger samples carry 3 screenshots and come to roughly 5,700 tokens including the 512-token reply budget, under the 6,144 limit. If the smoke test reports a context-length error, restart the server with `--max-model-len 8192`.
 - **The FP8 KV cache is part of the baseline configuration.** `--kv-cache-dtype fp8` stores the attention cache in 8 bits while the weights stay bf16. Use the same server settings for every run you compare, especially in the Phase 2 quantization study.
+- [Weight-quantization experiment](PHASE2_WEIGHT_QUANTIZATION.md) covers the BF16/W4A16 conversion, matched L40 runs, and paired outcome report.
 
 **2. Run the evaluation.** Once the server is up, open a new terminal window on the server, go to the repo root, and run:
 
