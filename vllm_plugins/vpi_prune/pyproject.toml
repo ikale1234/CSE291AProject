@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vpi-prune"
+version = "0.1.0"
+description = "vLLM plugin: drop near-uniform 32x32 image blocks from Qwen3-VL's LLM input (Phase 2 experiment)."
+requires-python = ">=3.10"
+
+[project.entry-points."vllm.general_plugins"]
+vpi_prune = "vpi_prune:register"
+
+[tool.setuptools]
+packages = ["vpi_prune"]

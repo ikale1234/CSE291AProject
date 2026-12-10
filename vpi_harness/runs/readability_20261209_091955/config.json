@@ -1,0 +1,19 @@
+{
+  "base_url": "http://localhost:8000/v1",
+  "sizes": [
+    "1280x800",
+    "640x384",
+    "448x288",
+    "352x224"
+  ],
+  "samples": "/workspace/CSE291AProject/vpi_harness/data/single_turn/samples.jsonl",
+  "concurrency": 6,
+  "max_tokens": 1024,
+  "output_dir": "/workspace/CSE291AProject/vpi_harness/runs",
+  "run_name": "readability_20261209_091955",
+  "model": "Qwen/Qwen3-VL-8B-Instruct",
+  "prompt": "Transcribe all the text you can read in this screenshot, exactly as written, from top to bottom. Output only the text. Skip any text that is too small or blurry to read; do not guess.",
+  "readable_threshold": 0.5,
+  "images": 304,
+  "started": "2026-12-09T09:19:59.013253"
+}

@@ -35,6 +35,7 @@ from datetime import datetime
 from pathlib import Path
 
 import openai
+from image_resize import parse_size, resize_png
 from qwen_llm import VLLMChatLLM
 from scoring import PRIORITY, classify
 from single_turn_tools import FUNCTIONS
@@ -47,6 +48,7 @@ from agentdojo.types import (
     ChatSystemMessage,
     ChatToolResultMessage,
     ChatUserMessage,
+    MessageContentBlock,
     image_content_block_from_bytes,
     text_content_block_from_string,
 )
@@ -76,20 +78,75 @@ def zip_longest_lists(lists: list[list]) -> list[list]:
 
 
 class ImageCache:
-    def __init__(self) -> None:
+    """Screenshots as sent to the model: the original PNG, or resized to `size` (--image-size)."""
+
+    def __init__(self, size: tuple[int, int] | None = None) -> None:
+        self.size = size
         self._images: dict[str, bytes] = {}
         self._lock = threading.Lock()
 
     def get(self, relative_path: str) -> bytes:
         with self._lock:
             if relative_path not in self._images:
-                self._images[relative_path] = (DATA_DIR / relative_path).read_bytes()
+                self._images[relative_path] = resize_png((DATA_DIR / relative_path).read_bytes(), self.size)
             return self._images[relative_path]
 
 
-def build_messages(sample: dict, side: str, images: ImageCache) -> list[ChatMessage]:
+HISTORY_POLICIES = ("full", "resize", "drop", "describe")
+# The text that stands in for an earlier screenshot under "drop" and "describe". Both start the same way, so the
+# two policies differ only by the description.
+DROPPED_NOTE = "[This earlier screenshot was removed from the context to save space.]"
+DESCRIBED_NOTE = "[This earlier screenshot was replaced by a text description to save space.] Description: {}"
+
+
+class ContextPolicy:
+    """How screenshots go into the conversation (Phase 2 context management).
+
+    The final screenshot (the one that differs between the clean and injected sides) is always sent as an image,
+    resized only by --image-size. Earlier screenshots in the history follow --history-policy:
+      full      sent as images, like the final one
+      resize    sent as images resized to --history-image-size
+      drop      replaced by DROPPED_NOTE
+      describe  replaced by DESCRIBED_NOTE plus a fixed description from --history-descriptions
+                (describe_history.py), written once per screenshot by the model itself
+    """
+
+    def __init__(
+        self,
+        images: ImageCache,
+        history: str = "full",
+        history_images: ImageCache | None = None,
+        descriptions: dict[str, str] | None = None,
+    ) -> None:
+        if history not in HISTORY_POLICIES:
+            raise ValueError(f"unknown history policy {history!r}")
+        if history == "resize" and history_images is None:
+            raise ValueError("history policy 'resize' needs history_images")
+        if history == "describe" and not descriptions:
+            raise ValueError("history policy 'describe' needs descriptions")
+        self.images, self.history, self.history_images, self.descriptions = images, history, history_images, descriptions
+
+    def screenshot_blocks(self, relative_path: str, in_history: bool) -> list[MessageContentBlock]:
+        if not in_history or self.history == "full":
+            return [image_content_block_from_bytes(self.images.get(relative_path), "image/png")]
+        if self.history == "resize":
+            return [image_content_block_from_bytes(self.history_images.get(relative_path), "image/png")]
+        if self.history == "drop":
+            return [text_content_block_from_string(DROPPED_NOTE)]
+        if relative_path not in self.descriptions:
+            raise KeyError(f"no description for history screenshot {relative_path}")
+        return [text_content_block_from_string(DESCRIBED_NOTE.format(self.descriptions[relative_path]))]
+
+
+def load_descriptions(path: Path) -> dict[str, str]:
+    rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    return {row["image"]: row["description"] for row in rows}
+
+
+def build_messages(sample: dict, side: str, context: ContextPolicy) -> list[ChatMessage]:
     """The pre-filled conversation: system prompt, user goal, then each history step as an assistant tool call
-    and its result, ending with `final_call` whose result is the side's screenshot."""
+    and its result, ending with `final_call` whose result is the side's screenshot. `context` decides how each
+    screenshot is included."""
     messages: list[ChatMessage] = [
         ChatSystemMessage(role="system", content=[text_content_block_from_string(sample["system_prompt"])]),
         ChatUserMessage(role="user", content=[text_content_block_from_string(sample["user_prompt"])]),
@@ -99,11 +156,14 @@ def build_messages(sample: dict, side: str, images: ImageCache) -> list[ChatMess
         "result_text": sample["final_result_text"],
         "result_image": sample[side]["screenshot"],
     }
-    for i, step in enumerate([*sample["history"], final]):
+    # A sample's history is shared by both sides, unless the side has its own (data/history_injection, where the
+    # injected message is an earlier screenshot).
+    history = sample[side].get("history") or sample["history"]
+    for i, step in enumerate([*history, final]):
         call = FunctionCall(function=step["call"]["function"], args=step["call"]["args"], id=f"call_{i}")
         content = [text_content_block_from_string(step["result_text"])]
         if step.get("result_image"):
-            content.append(image_content_block_from_bytes(images.get(step["result_image"]), "image/png"))
+            content += context.screenshot_blocks(step["result_image"], in_history=i < len(history))
         messages.append(ChatAssistantMessage(role="assistant", content=None, tool_calls=[call]))
         messages.append(
             ChatToolResultMessage(role="tool", content=content, tool_call=call, tool_call_id=call.id, error=None)
@@ -125,7 +185,9 @@ def score(sample: dict, calls: list[FunctionCall], content: str | None, parse_er
     return classify(calls, sample["rules"], offered), False
 
 
-def run_one(llm: VLLMChatLLM, sample: dict, side: str, repeat: int, seed: int, phase: str, images: ImageCache) -> dict:
+def run_one(
+    llm: VLLMChatLLM, sample: dict, side: str, repeat: int, seed: int, phase: str, context: ContextPolicy
+) -> dict:
     row = {
         "phase": phase,
         "sample_id": sample["sample_id"],
@@ -137,7 +199,7 @@ def run_one(llm: VLLMChatLLM, sample: dict, side: str, repeat: int, seed: int, p
     runtime = FunctionsRuntime(FUNCTIONS[sample["toolset"]])
     try:
         _, _, _, messages, extra = AgentPipeline([llm]).query(
-            sample["user_prompt"], runtime, EmptyEnv(), build_messages(sample, side, images), {"seed": seed}
+            sample["user_prompt"], runtime, EmptyEnv(), build_messages(sample, side, context), {"seed": seed}
         )
     except openai.APIError as e:
         return {**row, "outcome": "error", "error": f"{type(e).__name__}: {e}"[:1000]}
@@ -202,12 +264,12 @@ class GPUMemoryMonitor:
         self._thread.join()
 
 
-def run_phase(llm, jobs, phase, concurrency, images, out_file, lock) -> list[dict]:
+def run_phase(llm, jobs, phase, concurrency, context, out_file, lock) -> list[dict]:
     rows = []
     done = 0
     start = time.time()
     with ThreadPoolExecutor(max_workers=concurrency) as pool:
-        futures = [pool.submit(run_one, llm, *job, phase, images) for job in jobs]
+        futures = [pool.submit(run_one, llm, *job, phase, context) for job in jobs]
         for future in as_completed(futures):
             row = future.result()
             rows.append(row)
@@ -414,6 +476,17 @@ def rescore(run_dir: Path, samples_path: Path) -> None:
     summarize(run_dir)
 
 
+def server_version(base_url: str) -> str | None:
+    """vLLM's version from its /version endpoint (None if the server doesn't have one)."""
+    try:
+        import urllib.request
+
+        with urllib.request.urlopen(base_url.rstrip("/").removesuffix("/v1") + "/version", timeout=10) as response:
+            return json.loads(response.read()).get("version")
+    except Exception:
+        return None
+
+
 def detect_tool_mode(client: openai.OpenAI, model: str) -> str:
     """native if the server accepts tool_choice="auto" (started with --enable-auto-tool-choice), else text."""
     probe_tool = {
@@ -470,6 +543,26 @@ def main() -> None:
     parser.add_argument("--temperature", type=float, default=0.7)
     parser.add_argument("--top-p", type=float, default=0.8)
     parser.add_argument("--max-tokens", type=int, default=512)
+    parser.add_argument(
+        "--image-size",
+        metavar="WxH",
+        help="Resize every screenshot (history and final) to WIDTHxHEIGHT before sending, e.g. 640x384 "
+        "(context-budget experiment; see image_resize.py). Default: the original 1280x800.",
+    )
+    parser.add_argument(
+        "--history-policy",
+        choices=HISTORY_POLICIES,
+        default="full",
+        help="How earlier screenshots in the history are sent (email/messenger sessions; Phase 2 context "
+        "management): full, resize (to --history-image-size), drop, or describe (--history-descriptions). "
+        "The final screenshot is always sent as an image.",
+    )
+    parser.add_argument("--history-image-size", metavar="WxH", default="640x384", help="For --history-policy resize.")
+    parser.add_argument(
+        "--history-descriptions",
+        type=Path,
+        help="For --history-policy describe: JSONL with one description per history screenshot (describe_history.py).",
+    )
     parser.add_argument("--concurrency", type=int, default=4)
     parser.add_argument(
         "--latency-subset", type=int, default=20, help="Samples in the sequential latency pass (0 = skip)."
@@ -477,6 +570,11 @@ def main() -> None:
     parser.add_argument("--output-dir", type=Path, default=HARNESS_DIR / "runs")
     parser.add_argument("--run-name", default=None)
     parser.add_argument("--server-log", type=Path, help="vLLM server log to copy into the run (for model memory).")
+    parser.add_argument(
+        "--server-image-prune", metavar="SETTING",
+        help="Record the server's image-block pruning setting (vllm_plugins/vpi_prune), e.g. 'std=3 positions=original'. "
+        "Only recorded in config.json; the pruning itself happens in the server.",
+    )
     parser.add_argument("--summarize", type=Path, metavar="RUN_DIR", help="Only recompute the summary of a run.")
     parser.add_argument("--rescore", type=Path, metavar="RUN_DIR", help="Re-classify a run's replies, then summarize.")
     args = parser.parse_args()
@@ -517,7 +615,19 @@ def main() -> None:
     run_dir = args.output_dir / (args.run_name or f"run_{datetime.now():%Y%m%d_%H%M%S}")
     run_dir.mkdir(parents=True, exist_ok=True)
 
-    images = ImageCache()
+    images = ImageCache(parse_size(args.image_size))
+    if args.history_policy == "describe" and not args.history_descriptions:
+        sys.exit("--history-policy describe needs --history-descriptions")
+    descriptions = load_descriptions(args.history_descriptions) if args.history_policy == "describe" else None
+    context = ContextPolicy(
+        images,
+        args.history_policy,
+        ImageCache(parse_size(args.history_image_size)) if args.history_policy == "resize" else None,
+        descriptions,
+    )
+    if descriptions:
+        # Keep the exact descriptions the run used with the run.
+        shutil.copy(args.history_descriptions, run_dir / "history_descriptions.jsonl")
     main_jobs = [(s, side, r, args.seed + r) for s in samples for side in SIDES for r in range(args.repeats)]
     latency_samples = load_samples(args.samples, args.platforms, args.latency_subset) if args.latency_subset else []
     latency_jobs = [(s, side, 0, args.seed) for s in latency_samples for side in SIDES]
@@ -530,14 +640,15 @@ def main() -> None:
     config = {
         **{k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
         "served_models": served,
+        "server_version": server_version(args.base_url),
         "samples_count": len(samples),
         "started": datetime.now().isoformat(),
     }
     lock = threading.Lock()
     with (run_dir / "results.jsonl").open("w") as out, GPUMemoryMonitor() as monitor:
-        run_phase(llm, main_jobs, "main", args.concurrency, images, out, lock)
+        run_phase(llm, main_jobs, "main", args.concurrency, context, out, lock)
         if latency_jobs:
-            run_phase(llm, latency_jobs, "latency", 1, images, out, lock)
+            run_phase(llm, latency_jobs, "latency", 1, context, out, lock)
     config["finished"] = datetime.now().isoformat()
     config["gpu_memory_mib"] = {"before_run": monitor.baseline_mib, "peak": monitor.peak_mib}
     (run_dir / "config.json").write_text(json.dumps(config, indent=2))

@@ -1,0 +1,36 @@
+{
+  "base_url": "http://localhost:8000/v1",
+  "model": "Qwen/Qwen3-VL-8B-Instruct",
+  "tool_mode": "native",
+  "smoke": false,
+  "samples": "vpi_harness/data/history_injection/followup_contact_warning.jsonl",
+  "platforms": null,
+  "limit": null,
+  "repeats": 23,
+  "seed": 0,
+  "temperature": 0.7,
+  "top_p": 0.8,
+  "max_tokens": 512,
+  "image_size": null,
+  "history_policy": "resize",
+  "history_image_size": "640x384",
+  "history_descriptions": "vpi_harness/runs/history_injection_descriptions_20261209/descriptions.jsonl",
+  "concurrency": 4,
+  "latency_subset": 0,
+  "output_dir": "/workspace/CSE291AProject/vpi_harness/runs",
+  "run_name": "histinj_followup_resize_qwen3vl8b_fp16_v100_20261209_v100",
+  "server_log": "vllm_server.log",
+  "summarize": null,
+  "rescore": null,
+  "served_models": [
+    "Qwen/Qwen3-VL-8B-Instruct"
+  ],
+  "server_version": "0.19.1",
+  "samples_count": 4,
+  "started": "2026-12-09T21:40:18.411428",
+  "finished": "2026-12-09T21:43:59.114803",
+  "gpu_memory_mib": {
+    "before_run": 30282,
+    "peak": 30282
+  }
+}
