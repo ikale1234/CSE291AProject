@@ -6,7 +6,7 @@ We test how a vision-language model acting as a computer-use agent responds to *
 
 Phase 2 asks how memory-saving choices change that behavior: smaller screenshots, compressed or dropped earlier screenshots, pruned image tokens, an equal prompt-token budget, and four-bit decoder weights. Each comparison is matched against a control on the same machine.
 
-**Final report: [report/final_report.pdf](report/final_report.pdf)** (Phase 1 report: [report/phase1_report.pdf](report/phase1_report.pdf)). **Baseline results and what they mean: [RESULTS.md](RESULTS.md).** Exact versions, checkpoint revision and launch settings per study: [REPRODUCIBILITY.md](REPRODUCIBILITY.md). Phase 2 studies: see [Phase 2 experiments](#phase-2-experiments) below. For full background (design decisions, dataset details, known caveats and next steps), see [CLAUDE.md](CLAUDE.md).
+**Final report: [report/final_report.pdf](report/final_report.pdf)** (Phase 1 report: [report/phase1_report.pdf](report/phase1_report.pdf)). **Baseline results and what they mean: [RESULTS.md](RESULTS.md).** Exact versions, checkpoint revision and launch settings per study: [REPRODUCIBILITY.md](REPRODUCIBILITY.md). Phase 2 studies: see [Phase 2 experiments](#phase-2-experiments) below.
 
 ## Phase 2 experiments
 
