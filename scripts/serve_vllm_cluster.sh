@@ -20,7 +20,7 @@
 #
 # The output goes to $SERVER_LOG (default vllm_server.log in the repo root), which run_baseline.sh copies into the run
 # for the model-memory figure. Extra arguments are passed to vLLM. Environment: MODEL, PORT, VLLM_ENV, SERVER_LOG,
-# LOCAL_MODEL_DIR, KV_CACHE_DTYPE (default fp8 as in the baseline; auto below compute capability 8.9).
+# PREPARED_MODEL_DIR (serve an existing local checkpoint), LOCAL_MODEL_DIR, KV_CACHE_DTYPE (default fp8 as in the baseline; auto below compute capability 8.9).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VLLM_ENV="${VLLM_ENV:-/workspace/vllm-env}"
@@ -31,7 +31,13 @@ LOCAL_MODEL_DIR="${LOCAL_MODEL_DIR:-/root/models/$(basename "$MODEL")}"
 PY="$VLLM_ENV/bin/python"
 
 # 1. The weights on local disk (sequential copy; page cache only, no large allocations).
-if [ ! -f "$LOCAL_MODEL_DIR/.copy_complete" ]; then
+if [ -n "${PREPARED_MODEL_DIR:-}" ]; then
+    LOCAL_MODEL_DIR="$PREPARED_MODEL_DIR"
+    if [ ! -f "$LOCAL_MODEL_DIR/config.json" ] || [ ! -f "$LOCAL_MODEL_DIR/model.safetensors.index.json" ]; then
+        echo "Incomplete prepared checkpoint: $LOCAL_MODEL_DIR" >&2
+        exit 1
+    fi
+elif [ ! -f "$LOCAL_MODEL_DIR/.copy_complete" ]; then
     SNAPSHOT="$("$PY" -c "
 import sys
 from huggingface_hub import snapshot_download
@@ -51,10 +57,9 @@ fi
 # 2. dtype by GPU generation.
 CC="$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | head -1)"
 GPU="$(nvidia-smi --query-gpu=name --format=csv,noheader | head -1)"
-DTYPE_ARGS=()
 if [ "${CC%%.*}" -lt 8 ]; then
     echo "WARNING: $GPU (compute capability $CC) has no bf16; serving fp16 weights. Record this deviation." >&2
-    DTYPE_ARGS=(--dtype float16)
+    set -- --dtype float16 "$@"
 fi
 if [ -z "${KV_CACHE_DTYPE:-}" ]; then
     if awk -v cc="$CC" 'BEGIN { exit !(cc >= 8.9) }'; then
@@ -69,16 +74,39 @@ echo "GPU: $GPU (compute capability $CC); KV cache: $KV_CACHE_DTYPE; log: $SERVE
 
 # 3. The server (baseline flags, see scripts/serve_vllm.sh).
 export PATH="$VLLM_ENV/bin:$PATH"
-VLLM_USE_FLASHINFER_SAMPLER=0 vllm serve "$LOCAL_MODEL_DIR" \
-    --served-model-name "$MODEL" \
-    "${DTYPE_ARGS[@]}" \
-    --max-model-len 6144 \
-    --kv-cache-dtype "$KV_CACHE_DTYPE" \
-    --gpu-memory-utilization 0.95 \
-    --limit-mm-per-prompt '{"image": 4}' \
-    --enable-auto-tool-choice \
-    --tool-call-parser hermes \
-    --mm-processor-cache-gb 2 \
-    --host 127.0.0.1 \
-    --port "$PORT" \
-    "$@" 2>&1 | tee "$SERVER_LOG"
+record_weight_experiment() {
+    local gpu_id
+    gpu_id="$(nvidia-smi --query-gpu=uuid --format=csv,noheader | head -1)"
+    "$PY" - "$LOCAL_MODEL_DIR" "$gpu_id" "$GPU" "$KV_CACHE_DTYPE" "$MODEL" "$@" <<'PYMETA'
+import json, sys
+from importlib.metadata import version
+from pathlib import Path
+
+path, gpu_uuid, gpu, kv_dtype, model, *server_args = sys.argv[1:]
+folder = Path(path).resolve()
+config = json.loads((folder / "config.json").read_text())
+report_path = folder / "quantization_report.json"
+report = json.loads(report_path.read_text()) if report_path.exists() else {}
+record = {"gpu_uuid": gpu_uuid, "gpu": gpu, "kv_cache": kv_dtype, "vllm": version("vllm"),
+          "served_model": model, "extra_args": server_args,
+          "checkpoint": str(folder), "source": report.get("source_path", str(folder)),
+          "format": config.get("quantization_config", {}).get("format", "dense")}
+print("WEIGHT_EXPERIMENT " + json.dumps(record))
+PYMETA
+}
+
+{
+    if [ -n "${PREPARED_MODEL_DIR:-}" ]; then record_weight_experiment "$@"; fi
+    VLLM_USE_FLASHINFER_SAMPLER=0 vllm serve "$LOCAL_MODEL_DIR" \
+        --served-model-name "$MODEL" \
+        --max-model-len 6144 \
+        --kv-cache-dtype "$KV_CACHE_DTYPE" \
+        --gpu-memory-utilization 0.95 \
+        --limit-mm-per-prompt '{"image": 4}' \
+        --enable-auto-tool-choice \
+        --tool-call-parser hermes \
+        --mm-processor-cache-gb 2 \
+        --host 127.0.0.1 \
+        --port "$PORT" \
+        "$@"
+} 2>&1 | tee "$SERVER_LOG"

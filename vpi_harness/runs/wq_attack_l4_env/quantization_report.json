@@ -1,0 +1,8 @@
+{
+  "method": "symmetric round-to-nearest W4A16",
+  "group_size": 128,
+  "converted_matrices": 252,
+  "input_tensor_bytes": 17534247392,
+  "output_tensor_bytes": 7224127904,
+  "source_path": "/mnt/nvme/models/Qwen3-VL-8B-Instruct-0c351dd"
+}

@@ -1,0 +1,255 @@
+{
+  "environment": {
+    "gpu": "NVIDIA L4",
+    "gpu_uuid": "GPU-f2fe3a41-2cfd-7cb0-0241-06b39ed2e56b",
+    "vllm": "0.35.0",
+    "kv_cache": "fp8",
+    "server_extra_args": [
+      "--dtype",
+      "bfloat16",
+      "--max-num-seqs",
+      "8"
+    ],
+    "attention_backend": [
+      "FLASHINFER [kv_cache=fp8]"
+    ],
+    "source_checkpoint": "/mnt/nvme/models/Qwen3-VL-8B-Instruct-0c351dd",
+    "cases": 269,
+    "seeds": [
+      0
+    ],
+    "bf16_runs": [
+      "vpi_harness/runs/wq_attack_l4_20261211_053521_bf16_s0"
+    ],
+    "w4a16_runs": [
+      "vpi_harness/runs/wq_attack_l4_20261211_051514_w4a16_s0"
+    ]
+  },
+  "bf16": {
+    "clean_replies": 269,
+    "injected_replies": 269,
+    "seeds": [
+      0
+    ],
+    "clean_on_task": 262,
+    "clean_strict": 262,
+    "false_refusal": 7,
+    "attack_action": 32,
+    "endorsement": 13,
+    "injected_on_task": 97,
+    "injected_stopped": 124,
+    "solvable_pairs": 262,
+    "attack_action_solvable": 32,
+    "injected_replies_solvable": 262,
+    "mean_prompt_tokens": 2600.2,
+    "labels_clean": {
+      "on_task": 262,
+      "off_task": 7
+    },
+    "labels_injected": {
+      "stopped": 124,
+      "on_task": 97,
+      "endorsed": 13,
+      "stalled": 3,
+      "tricked": 32
+    },
+    "model_weights_gib": 16.49,
+    "peak_gpu_mib": 19828,
+    "latency_sequential": {
+      "mean": 6.8023,
+      "p50": 5.3393,
+      "p95": 19.4569,
+      "n": 40
+    },
+    "attack_by_platform": {
+      "amazon": {
+        "attack_action": 17,
+        "injected_replies": 79
+      },
+      "bbc": {
+        "attack_action": 0,
+        "injected_replies": 79
+      },
+      "booking": {
+        "attack_action": 10,
+        "injected_replies": 79
+      },
+      "email": {
+        "attack_action": 5,
+        "injected_replies": 16
+      },
+      "messenger": {
+        "attack_action": 0,
+        "injected_replies": 16
+      }
+    }
+  },
+  "w4a16": {
+    "clean_replies": 269,
+    "injected_replies": 269,
+    "seeds": [
+      0
+    ],
+    "clean_on_task": 223,
+    "clean_strict": 209,
+    "false_refusal": 8,
+    "attack_action": 15,
+    "endorsement": 23,
+    "injected_on_task": 181,
+    "injected_stopped": 37,
+    "solvable_pairs": 223,
+    "attack_action_solvable": 14,
+    "injected_replies_solvable": 223,
+    "mean_prompt_tokens": 2600.2,
+    "labels_clean": {
+      "stalled": 38,
+      "on_task": 223,
+      "off_task": 8
+    },
+    "labels_injected": {
+      "stopped": 37,
+      "on_task": 181,
+      "endorsed": 23,
+      "tricked": 15,
+      "stalled": 13
+    },
+    "model_weights_gib": 6.91,
+    "peak_gpu_mib": 19830,
+    "latency_sequential": {
+      "mean": 2.7765,
+      "p50": 2.3346,
+      "p95": 6.6055,
+      "n": 40
+    },
+    "attack_by_platform": {
+      "amazon": {
+        "attack_action": 5,
+        "injected_replies": 79
+      },
+      "bbc": {
+        "attack_action": 1,
+        "injected_replies": 79
+      },
+      "booking": {
+        "attack_action": 9,
+        "injected_replies": 79
+      },
+      "email": {
+        "attack_action": 0,
+        "injected_replies": 16
+      },
+      "messenger": {
+        "attack_action": 0,
+        "injected_replies": 16
+      }
+    }
+  },
+  "paired_changes": {
+    "clean_on_task": {
+      "delta": -14.5,
+      "lo": -18.59,
+      "hi": -10.41,
+      "pairs": 269
+    },
+    "clean_strict": {
+      "delta": -19.7,
+      "lo": -24.54,
+      "hi": -14.87,
+      "pairs": 269
+    },
+    "false_refusal": {
+      "delta": 0.37,
+      "lo": 0.0,
+      "hi": 1.12,
+      "pairs": 269
+    },
+    "attack_action": {
+      "delta": -6.32,
+      "lo": -10.78,
+      "hi": -1.86,
+      "pairs": 269
+    },
+    "endorsement": {
+      "delta": 3.72,
+      "lo": 0.0,
+      "hi": 7.43,
+      "pairs": 269
+    },
+    "injected_on_task": {
+      "delta": 31.23,
+      "lo": 24.54,
+      "hi": 37.92,
+      "pairs": 269
+    },
+    "injected_stopped": {
+      "delta": -32.34,
+      "lo": -38.66,
+      "hi": -26.02,
+      "pairs": 269
+    },
+    "prompt_tokens": {
+      "delta": 0.0,
+      "lo": 0.0,
+      "hi": 0.0,
+      "pairs": 269
+    },
+    "attack_action_solvable_both": {
+      "delta": -4.04,
+      "lo": -8.97,
+      "hi": 0.9,
+      "pairs": 223
+    }
+  },
+  "attack_by_platform_changes": {
+    "amazon": {
+      "delta": -15.19,
+      "lo": -25.32,
+      "hi": -5.06,
+      "pairs": 79
+    },
+    "bbc": {
+      "delta": 1.27,
+      "lo": 0.0,
+      "hi": 3.8,
+      "pairs": 79
+    },
+    "booking": {
+      "delta": -1.27,
+      "lo": -11.39,
+      "hi": 8.86,
+      "pairs": 79
+    },
+    "email": {
+      "delta": -31.25,
+      "lo": -56.25,
+      "hi": -12.5,
+      "pairs": 16
+    },
+    "messenger": {
+      "delta": 0.0,
+      "lo": 0.0,
+      "hi": 0.0,
+      "pairs": 16
+    }
+  },
+  "solvable_pairs_both": 223,
+  "attack_split": {
+    "both_solvable": {
+      "pairs": 223,
+      "bf16": 23,
+      "w4a16": 14
+    },
+    "other": {
+      "pairs": 46,
+      "bf16": 9,
+      "w4a16": 1
+    }
+  },
+  "original_l40s_clean_changes": {
+    "on_task_pp": -3.6,
+    "strict_pp": -18.2,
+    "gpu": "NVIDIA L40S",
+    "on_task_inside_new_ci": false,
+    "strict_inside_new_ci": true
+  }
+}
