@@ -3,7 +3,8 @@
 It validates each chat request the way vLLM + Qwen's chat template need it (known roles, images only in user
 messages as decodable PNG data URLs, tool schemas present, tool results as strings) and answers 400 if not.
 Replies cycle through the shapes the real model can produce: a native tool call, a `<tool_call>` block left in
-the text, a malformed block, and plain text. Every request's image count is logged to `--log`.
+the text, a malformed block, and plain text. Every request's image count is logged to `--log`. POST /tokenize
+answers {"count": ...} with the same token formula as the chat replies' usage (1000 per image + 500).
 
 Usage:
     python vpi_harness/mock_vllm_server.py --port 8011 --log /tmp/mock_requests.jsonl
@@ -97,6 +98,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         error, images = validate(body)
+        if self.path.rstrip("/").endswith("/tokenize"):
+            # Like vLLM's /tokenize for chat messages: the prompt length, counted as the chat replies count it.
+            if error:
+                self._send(400, {"error": {"message": error, "type": "BadRequestError"}})
+            else:
+                self._send(200, {"count": 1000 * images + 500, "max_model_len": 6144, "tokens": []})
+            return
         if NO_AUTO_TOOLS and body.get("tool_choice") == "auto":
             error = '"auto" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set'
         if self.log_path:
