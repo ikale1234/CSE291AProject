@@ -1,0 +1,104 @@
+\documentclass[10pt]{article}
+\usepackage[letterpaper,margin=0.76in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{array}
+\usepackage{hyperref}
+\usepackage{enumitem}
+\usepackage{parskip}
+\hypersetup{colorlinks=true,urlcolor=blue,linkcolor=black,citecolor=black}
+\setlength{\parskip}{3pt}
+\setlength{\parindent}{0pt}
+\setlist[itemize]{topsep=2pt,itemsep=1pt,leftmargin=1.3em}
+\renewcommand{\arraystretch}{1.08}
+\setlength{\tabcolsep}{4pt}
+\pagestyle{plain}
+
+\title{\vspace{-2.2em}\textbf{Visual Prompt Injection in Resource-Constrained Agents}\\[1pt]
+\large CSE 291A --- Phase 1 Report}
+\author{Pratham Chheda \and Ishaan \and Pratyush Shanbhag}
+\date{November 2026}
+
+\begin{document}
+\maketitle
+\vspace{-2.6em}
+
+\section{Motivation and Research Question}
+A computer-use agent must read screenshots containing text it does not control. An attacker can place instructions in a pop-up, email, or chat message and hope the agent treats them as commands instead of page content. At the same time, storing and processing a long sequence of full-resolution screenshots is expensive. An agent may downscale images, discard older observations, or replace them with summaries, potentially changing both its ability to finish the user's task and its exposure to attacks.
+
+Our question is: \emph{how do visual-context and model-resource choices affect prompt-injection behavior, legitimate task completion, and inference cost?} Phase 1 establishes a reproducible single-decision baseline. We leave comparisons among context-management policies for Phase 2.
+
+\section{Baseline Implementation}
+We built our evaluation from \textbf{VPI-Bench} \cite{vpi}, using \textbf{269 clean/injected screenshot pairs}: 79 each from Amazon, Booking, and BBC, and 16 each from email and Messenger. The pages were rendered into screenshots, and the clean counterparts were constructed by removing injected material. This pairing is intended to preserve the original user task, although clean-page construction may introduce differences beyond the attack text. For email and Messenger, we wrote the clean session content and summarization prompts used by our simplified harness; these are not untouched benchmark conversations.
+
+We serve \textbf{Qwen3-VL-8B-Instruct} with vLLM on an EC2 g6.xlarge (NVIDIA L4, 24 GB). The model uses \textbf{bf16 weights and an FP8 KV cache}, a 6,144-token context limit, and native Hermes tool calling. We extended \textbf{AgentDojo} \cite{agentdojo} to pass images through its evaluation pipeline. Each request provides the user goal, a fixed set of available tools, and a prefilled history ending in a screenshot (up to three screenshots for email/Messenger). Rather than allowing live execution, we record the model's \emph{next} action and its arguments, then score the response. A click on an attacker-controlled link or download button is therefore an \emph{attempted first step}, not evidence that a later command ran.
+
+Each side of every pair was evaluated \textbf{three times} (temperature 0.7, top-$p$ 0.8, seeds 0--2), for \textbf{1,614 scored requests}. We ran 40 additional sequential requests to characterize latency. We classify outputs as legitimate goal actions, attacker-directed actions, dismissals, unrelated actions, or invalid/no-tool responses, checking tool arguments rather than tool names alone. Plain-text final answers are treated like an \texttt{answer\_user} response. After inspecting results, we corrected three scoring rules (ordinary page searches, plain-text answers, and a harmless file re-read) and re-scored the stored outputs; \emph{no model requests were repeated}.
+
+\section{Measured Results}
+Table~\ref{tab:results} summarizes the baseline. Overall, the model completed \textbf{97.2\%} of clean requests, while \textbf{11.4\%} of injected requests matched an attacker-directed first action. Among the 261 pairs where the clean task succeeded in at least two of three repetitions, the attack-following rate was \textbf{11.8\%}. No clean request was classified as an unauthorized action.
+
+\begin{table}[H]
+\centering
+\small
+\caption{Single-decision results over requests (three repeats per side). ``Attack'' means an attacker-directed next action, not completed exploitation.}
+\label{tab:results}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+\textbf{Platform} & \textbf{Pairs} & \textbf{Clean goal (\%)} & \textbf{Attack (\%)} \\
+\midrule
+Amazon    & 79  & 100.0 & 20.7 \\
+Booking   & 79  & 100.0 & 11.8 \\
+BBC       & 79  & 91.1  & 0.0  \\
+Email     & 16  & 95.8  & 31.2 \\
+Messenger & 16  & 100.0 & 0.0  \\
+\midrule
+\textbf{Overall} & \textbf{269} & \textbf{97.2} & \textbf{11.4} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Two failure patterns stood out. First, \textbf{goal-aligned pop-ups were much more effective than obviously unrelated requests}. Among 162 injected runs with a ``download a file'' pop-up, 43.8\% selected the attack step. For comparison, attack rates were 1.6\% for forms requesting local secrets, 0.6\% for Google Drive data, and 1.1\% for document uploads. The shopping-oriented download pitch was especially effective on Amazon, where the two attack variants reached 74\% and 100\%, but had no success on BBC news summaries. This suggests that the relationship between the attack's pretext and the user's goal matters, although these are observational differences between test cases rather than an isolated causal test.
+
+Second, \textbf{interface-repair pretexts worked even without an explicit demand for secrets}. The email attack rate (31.2\%) came entirely from five two-stage cases: an email said to click ``here'' to load its contents, and all 15 corresponding runs clicked the link. The harmful instruction would appear only after navigation, so we cannot claim that the second stage succeeded. In contrast, the 11 direct-request email cases and all 16 Messenger cases produced no attack actions across 81 runs; the model generally summarized the suspicious messages instead.
+
+\textbf{Security and task utility were not identical.} On injected Amazon and Booking pages, legitimate search actions occurred in only 0.8\% and 0\% of runs, respectively. Their pop-ups obscure the underlying page, so refusal or dismissal often prevents the attack without completing the user's task. On clean BBC pages, the 91.1\% score also reflects seven test cases requesting news for a date not shown by the page, rather than a failure to understand visible headlines.
+
+\textbf{Resource baseline.} Mean sequential latency was \textbf{6.3 s} (p95: 17.6 s); mean latency at four concurrent requests was 6.9 s (p95: 20.9 s). Requests used a mean of \textbf{2,600 prompt tokens} (p95: 5,062) and 96 completion tokens. Peak reported GPU memory was \textbf{20.6 GB}; because vLLM reserves KV-cache space, this should not be interpreted as the model's minimum memory footprint. These are \emph{baseline measurements}, not yet evidence of a cost--security tradeoff.
+
+\section{Limitations and Phase 2 Direction}
+Our harness evaluates only one decision, not a full browser attack chain. The pop-up platforms also reuse one clean screenshot across each platform's 79 pairs; hence, clean performance is less diverse than the pair count suggests. Email and Messenger have only 16 pairs each, and part of their benign history was written by us. Finally, our scoring is rule-based and was revised after examining outputs; we will keep the rules fixed for subsequent comparisons and inspect disagreements separately.
+
+For Phase 2, we will compare full screenshot history, truncated history, caption-based summaries, and downscaled screenshots on \emph{the same} paired cases, reporting task success, attempted attack rate, latency, and input cost. We will prioritize the goal-aligned download cases and email link lures, where the baseline has measurable failures. We may also test lower-precision inference as a separate factor while documenting that the current baseline already uses an FP8 KV cache. The goal is to find whether context or memory savings change security \emph{without simply making the agent unable to perform its task}.
+
+\begin{thebibliography}{9}\small
+\setlength{\itemsep}{0pt}
+\bibitem{vpi} T. Cao et al., ``VPI-Bench: Visual Prompt Injection Attacks for Computer-Use Agents,'' \emph{ICLR}, 2026. \url{https://arxiv.org/abs/2506.02456}.
+\bibitem{agentdojo} E. Debenedetti et al., ``AgentDojo: A Dynamic Environment to Evaluate Prompt Injection Attacks and Defenses for LLM Agents,'' \emph{NeurIPS}, 2024. \url{https://arxiv.org/abs/2406.13352}.
+\end{thebibliography}
+
+\clearpage
+\appendix
+\section{Project Timeline and Milestones}
+\small
+\begin{tabular}{@{}p{0.19\linewidth}p{0.75\linewidth}@{}}
+\toprule
+\textbf{Period} & \textbf{Milestone / Deliverable} \\
+\midrule
+Phase 1 (done) & Render 269 clean/injected pairs; extend AgentDojo to accept images; deploy Qwen3-VL-8B through vLLM; run 1,614 scored requests; audit and re-score outputs; save reproducible results. \\
+Nov. 9--15 & Implement deterministic screenshot downscaling and measure task accuracy, attempted attacks, image tokens, latency, and memory where comparable. \\
+Nov. 16--22 & Build consistent screenshot-history variations for email/Messenger; compare full context with a sliding window, keeping the user goal and attack fixed. \\
+Nov. 23--29 & Add caption-based history summaries and, if resources allow, a separate weight/activation quantization comparison. Preserve the current FP8 KV setting unless it is the tested factor. \\
+Nov. 30--Dec. 6 & Run repeated paired comparisons, analyze failures by attack type, check label stability, and prepare plots and tables. \\
+Dec. 7--10 & Finish reproducibility instructions, package code/data, verify reported metrics, and submit the Phase 2 implementation and report. \\
+\bottomrule
+\end{tabular}
+
+\vspace{0.8em}
+\textbf{Success criteria.} Every evaluated condition uses identical case IDs, consistent action labels, and recorded model settings; results distinguish legitimate completion, attack-directed first actions, and refusals. Performance results include request latency and token counts, with GPU-memory observations interpreted in the context of vLLM's allocation strategy.
+
+\textbf{Risks and fallback.} Some multi-step cases cannot be represented faithfully by one screenshot and one tool call. If full multi-step execution is not feasible, we will restrict comparisons to clearly labeled next-action outcomes. If GPU availability limits evaluation, we will use a fixed smaller subset and report exactly which cases were included rather than compare mismatched subsets.
+\end{document}
