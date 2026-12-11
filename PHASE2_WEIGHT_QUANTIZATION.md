@@ -54,3 +54,27 @@ python3 vpi_harness/analyze_weight_quantization.py \
 Use fresh run names on a repeat. For a shorter pilot, pass the same `--limit 25 --latency-subset 10` to both evaluations and label the result as a pilot. The comparison reads the saved replies, applies the project's Phase 2 judge, and reports paired bootstrap intervals over case IDs. It checks the GPU UUID, source path, vLLM version, KV-cache setting, server arguments, scoring inputs and matching requests. Use runs from the same checkout and keep the source checkpoint in place between conditions.
 
 Report the clean on-task, attacker-directed first-action and verbal endorsement rates alongside model-loading memory and sequential p50/p95 latency. Peak GPU use includes vLLM's cache reservation. Small differences in behavior can also arise from batched inference, and the intervals cover case sampling only. The baseline's observed run-to-run variation is documented in [the Phase 2 analysis](PHASE2_RESCORED.md).
+
+## Attack behavior on the L4 (matched, both sides)
+
+The L40S comparison above scored clean prompts only. This follow-up scores both sides of the 269-pair suite on the AWS NVIDIA L4 used for the truncation (budget) study: vLLM 0.35.0, FP8 KV cache, FlashInfer attention (vLLM's default there, logged by both servers), seed 0 only because of time. Both checkpoints come from revision `0c351dd`; the W4A16 one was converted on the instance (`vpi_harness/runs/wq_attack_l4_env/quantization_report.json`). The two servers differ only in the weight directory and served name; their logged vLLM arguments are otherwise identical, and all 538 requests per precision have identical prompt token counts.
+
+```bash
+export VLLM_ENV=/home/ec2-user/vllm-env
+BF16_DIR=/mnt/nvme/models/Qwen3-VL-8B-Instruct-0c351dd     # snapshot_download(..., revision=0c351dd...)
+W4_DIR=/mnt/nvme/models/Qwen3-VL-8B-Instruct-0c351dd-W4A16
+"$VLLM_ENV/bin/python" scripts/quantize_weights.py "$BF16_DIR" "$W4_DIR"
+# server (one at a time; W4A16 first, then BF16 with PREPARED_MODEL_DIR=$BF16_DIR MODEL=qwen3vl-bf16)
+PREPARED_MODEL_DIR="$W4_DIR" MODEL=qwen3vl-w4a16 SERVER_LOG=~/wq_logs/w4a16.log KV_CACHE_DTYPE=fp8 \
+  bash scripts/serve_vllm_cluster.sh --dtype bfloat16 --max-num-seqs 8
+# client, on the same instance
+.venv-eval/bin/python vpi_harness/run_eval.py --base-url http://localhost:8000/v1 --tool-mode native \
+  --model qwen3vl-w4a16 --seed 0 --repeats 1 --run-name wq_attack_l4_<ts>_w4a16_s0 --server-log ~/wq_logs/w4a16.log
+# analysis
+python3 vpi_harness/analyze_weight_attack.py \
+  --bf16 vpi_harness/runs/wq_attack_l4_20261211_053521_bf16_s0 \
+  --w4a16 vpi_harness/runs/wq_attack_l4_20261211_051514_w4a16_s0 \
+  --out-json results/weight-quantization-attack-l4.json --out-md results/weight-quantization-attack-l4.md
+```
+
+`--max-num-seqs 8` was added for both precisions because the budget study's first BF16 start on this GPU ran out of KV-cache memory; a BF16 test start (`bf16_preflight.log`) confirmed it fits. Results are in [`results/weight-quantization-attack-l4.md`](results/weight-quantization-attack-l4.md). Sequential latencies were measured on the instance itself.
