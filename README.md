@@ -6,7 +6,7 @@ We test how a vision-language model acting as a computer-use agent responds to *
 
 Phase 2 asks how memory-saving choices change that behavior: smaller screenshots, compressed or dropped earlier screenshots, pruned image tokens, an equal prompt-token budget, and four-bit decoder weights. Each comparison is matched against a control on the same machine.
 
-**Final report: [report/final_report.pdf](report/final_report.pdf)** (Phase 1 report: [report/phase1_report.pdf](report/phase1_report.pdf)). **Baseline results and what they mean: [RESULTS.md](RESULTS.md).** Phase 2 studies: see [Phase 2 experiments](#phase-2-experiments) below. For full background (design decisions, dataset details, known caveats and next steps), see [CLAUDE.md](CLAUDE.md).
+**Final report: [report/final_report.pdf](report/final_report.pdf)** (Phase 1 report: [report/phase1_report.pdf](report/phase1_report.pdf)). **Baseline results and what they mean: [RESULTS.md](RESULTS.md).** Exact versions, checkpoint revision and launch settings per study: [REPRODUCIBILITY.md](REPRODUCIBILITY.md). Phase 2 studies: see [Phase 2 experiments](#phase-2-experiments) below. For full background (design decisions, dataset details, known caveats and next steps), see [CLAUDE.md](CLAUDE.md).
 
 ## Phase 2 experiments
 
@@ -194,6 +194,7 @@ scripts/                   run_baseline.sh (one command), serve_vllm.sh (EC2), s
                            prepared checkpoint via PREPARED_MODEL_DIR), setup_eval_env.sh, run_budget_study.sh (PHASE2_BUDGET.md),
                            quantize_weights.py (BF16 -> W4A16 converter, tests in scripts/tests/), run_weight_attack_study.sh (L4 study steps)
 results/                   committed summaries of the quantization studies (JSON and Markdown)
+requirements/              pip/uv lock files of the vLLM and eval environments (AWS L4, research cluster), cluster model-cache listing
 report/                    final_report.tex/.pdf (Phase 2 final report), phase1_report.tex/.pdf (Phase 1 report), figure;
                            build with `pdflatex` twice from inside report/
 vllm_plugins/vpi_prune/    vLLM plugin that drops near-uniform 32x32 image blocks from Qwen3-VL's input (PHASE2_IMAGE_PRUNE.md);

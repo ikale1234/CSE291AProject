@@ -208,7 +208,7 @@ The L4 controls share vLLM 0.35.0, FlashInfer, BF16 activations, FP8 cache, and 
 Across the ten visual-context runs, the original scorer flagged eight invalid calls among 16,140 replies. Six expressed the requested clean search and two expressed the attack. The intent-based scores retain those decisions.
 \twocolumn[{
 \widehead{8\quad What the comparisons support}
-\capline{Table 6}{Serving configurations. Every row used Qwen3-VL-8B-Instruct. The baseline launch settings were a 6,144-token model limit, 0.95 GPU memory utilization, up to four images per prompt, and automatic tool choice with the Hermes parser. The 3,000-token constraint was enforced separately by the client.}
+\capline{Table 6}{Serving configurations. Every row used Qwen3-VL-8B-Instruct, revision \texttt{0c351dd} after Phase 1 (pinned for weight precision, otherwise the only cached revision). Baseline launch settings: a 6,144-token model limit, 0.95 GPU memory utilization, up to four images per prompt, and automatic Hermes tool choice. The client enforced the 3,000-token constraint. Package versions and launch arguments: \texttt{REPRODUCIBILITY.md}.}
 \smallskip
 {\small\begin{tabularx}{\textwidth}{@{}p{1.63in}p{1.01in}p{.61in}p{.86in}p{.48in}X@{}}
 \toprule
