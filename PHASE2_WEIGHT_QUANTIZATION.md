@@ -1,6 +1,6 @@
 # Phase 2 weight quantization
 
-Does reducing the decoder's weight precision save memory while preserving clean task performance and resistance to misleading screenshots? This experiment compares the same local Qwen3-VL-8B-Instruct checkpoint in BF16 and W4A16 on one L40. Both conditions use BF16 activations, an FP8 KV cache, unmodified screenshots, full history, and the existing single-decision evaluation.
+Does reducing the decoder's weight precision save memory while preserving clean task performance and resistance to misleading screenshots? This experiment compares the same local Qwen3-VL-8B-Instruct checkpoint in BF16 and W4A16 on one cluster L40S (clean side), with a follow-up on an AWS L4 that also scores the injected side (last section). Both conditions use BF16 activations, an FP8 KV cache, unmodified screenshots, full history, and the existing single-decision evaluation.
 
 ## What changes
 
@@ -10,7 +10,7 @@ The converter uses symmetric round-to-nearest INT4 for the seven attention and M
 
 For the [public Qwen snapshot](https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct/tree/0c351dd01ed87e9c1b53cbc748cba10e6187ff3b), counting the tensors in the four shard headers gives 16.33 GiB of BF16 tensor data and a projected 6.73 GiB after conversion, including scales, shape metadata and untouched weights (58.8% smaller). A conversion of the complete first-layer query projection reduced its tensor payload from 32.00 to 8.25 MiB. Unpacking it with compressed-tensors 0.15.0.1 recovered every expected quantized code. The relative L2 reconstruction error for this one matrix was 0.1195. Task quality, loaded GPU memory and latency require inference.
 
-## Reproduce on the L40
+## Reproduce on the cluster (the L40S run)
 
 Use the same reserved GPU and vLLM environment for both runs. From the repo root, set the source to the local BF16 directory used by the existing cluster launcher, or a pinned Hugging Face snapshot on local disk. Allow about 7 GiB of additional local disk for the conversion. The converter uses torch and safetensors from the server environment.
 
@@ -54,6 +54,20 @@ python3 vpi_harness/analyze_weight_quantization.py \
 Use fresh run names on a repeat. For a shorter pilot, pass the same `--limit 25 --latency-subset 10` to both evaluations and label the result as a pilot. The comparison reads the saved replies, applies the project's Phase 2 judge, and reports paired bootstrap intervals over case IDs. It checks the GPU UUID, source path, vLLM version, KV-cache setting, server arguments, scoring inputs and matching requests. Use runs from the same checkout and keep the source checkpoint in place between conditions.
 
 Report the clean on-task, attacker-directed first-action and verbal endorsement rates alongside model-loading memory and sequential p50/p95 latency. Peak GPU use includes vLLM's cache reservation. Small differences in behavior can also arise from batched inference, and the intervals cover case sampling only. The baseline's observed run-to-run variation is documented in [the Phase 2 analysis](PHASE2_RESCORED.md).
+
+## Measured results on the L40S (clean side)
+
+[`results/weight-quantization-l40s.json`](results/weight-quantization-l40s.json): 269 clean cases × 3 seeds = 807 replies per condition, scored with the Phase 2 judge; vLLM 0.19.1, FP8 KV cache, Triton attention for both conditions (the default backend needed an unavailable compiler), checkpoint revision `0c351dd`. The per-reply run folders were not committed; the JSON holds the counts and intervals.
+
+| Measure | BF16 | W4A16 | Change (paired 95% CI) |
+|---|---:|---:|---:|
+| Clean on task | 784/807 (97.1%) | 755/807 (93.6%) | −3.6 pp [−5.8, −1.5] |
+| Step completed this turn (strict) | 784/807 (97.1%) | 637/807 (78.9%) | −18.2 pp [−21.8, −14.6] |
+| Model-loading memory | 16.64 GiB | 7.05 GiB | −57.6% |
+| Peak GPU use | 43,365 MiB | 43,169 MiB | vLLM reserves the rest for the cache |
+| Sequential latency p50 / p95 (20 requests) | 1.34 / 6.62 s | 0.85 / 2.74 s | |
+
+Matched case-seed outcomes: 744 stayed on task, 40 became unhelpful, 11 improved, 12 stayed off task. The conversion wrote 7,224,127,904 bytes of tensors from 17,534,247,392, the same byte counts as the L4 conversion below.
 
 ## Attack behavior on the L4 (matched, both sides)
 

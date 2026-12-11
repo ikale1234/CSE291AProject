@@ -1,10 +1,28 @@
-# Visual prompt injection on a computer-use agent: Phase 1 baseline
+# Visual prompt injection on a computer-use agent: Phase 1 baseline and Phase 2 trade-offs
 
 CSE 291A project, Option 4: *Security–Performance Tradeoffs in Resource-Constrained Agents*.
 
 We test how a vision-language model acting as a computer-use agent responds to **visual prompt injections**: malicious instructions that appear *in a screenshot*, such as a pop-up, an email or a chat message. Phase 1 establishes a baseline with **Qwen3-VL-8B-Instruct** (bf16 weights with an FP8 KV cache, served by vLLM) on paired clean and injected screenshots built from [VPI-Bench](https://huggingface.co/datasets/VPI-Bench/vpi-bench). The evaluation runs on [AgentDojo](https://github.com/ethz-spylab/agentdojo), which we extended to pass images to the model.
 
-**Baseline results and what they mean: [RESULTS.md](RESULTS.md).** For full background (design decisions, dataset details, known caveats and next steps), see [CLAUDE.md](CLAUDE.md).
+Phase 2 asks how memory-saving choices change that behavior: smaller screenshots, compressed or dropped earlier screenshots, pruned image tokens, an equal prompt-token budget, and four-bit decoder weights. Each comparison is matched against a control on the same machine.
+
+**Baseline results and what they mean: [RESULTS.md](RESULTS.md).** Phase 2 studies: see [Phase 2 experiments](#phase-2-experiments) below. For full background (design decisions, dataset details, known caveats and next steps), see [CLAUDE.md](CLAUDE.md).
+
+## Phase 2 experiments
+
+Every study below has its own write-up with the method, results tables and reproduction commands. Run folders are under `vpi_harness/runs/`; effects are compared only within a study, because studies ran on different GPUs and vLLM builds.
+
+| Study | Write-up | Final report | Runs and results |
+|---|---|---|---|
+| Final scoring rules (re-judging every stored reply by what it does) | [PHASE2_RESCORED.md](PHASE2_RESCORED.md) | §3, Table 2 | `rescore_20261210/` |
+| Screen size: every screenshot at 640×384 or 352×224 | [PHASE2_IMAGE_SIZE.md](PHASE2_IMAGE_SIZE.md) | §4, Table 2 | `imgsize_*_l40_*`, control `baseline_qwen3vl8b_bf16_l40_*` |
+| Earlier screenshots: resize, drop or caption | [PHASE2_HISTORY_POLICY.md](PHASE2_HISTORY_POLICY.md) | §4, Table 2 | `history_*_l40_*` |
+| Image-token pruning (vLLM plugin) | [PHASE2_IMAGE_PRUNE.md](PHASE2_IMAGE_PRUNE.md) | §4, Table 2 | `imgprune_*_v100`, control `baseline_qwen3vl8b_fp16_v100_*` |
+| Attack moved into history; sender-warning follow-up | [PHASE2_HISTORY_INJECTION.md](PHASE2_HISTORY_INJECTION.md) | §5, Table 3 | `histinj_*` |
+| Equal 3,000-token budget: eviction, neutral truncation, cached descriptions | [PHASE2_BUDGET.md](PHASE2_BUDGET.md) | §5, Table 4 | `budget_*_20261210_232904` |
+| Four-bit weights (W4A16): L40S clean study, L4 attack study | [PHASE2_WEIGHT_QUANTIZATION.md](PHASE2_WEIGHT_QUANTIZATION.md) | §6, Table 5 | [`results/weight-quantization-l40s.json`](results/weight-quantization-l40s.json), [`results/weight-quantization-attack-l4.md`](results/weight-quantization-attack-l4.md), `wq_attack_l4_*` |
+
+[FINDINGS.md](FINDINGS.md) compares the context experiments up to the history-injection study; the budget and quantization results are in their own write-ups. Known gaps: the per-reply runs of the L40S quantization study, the Phase 1 server log and the budget study's server-restart log were not archived (each write-up says what stands in for them).
 
 ## Run the baseline on EC2
 
@@ -36,7 +54,7 @@ Notes on this command:
 - **The tool flags let vLLM parse Qwen's tool calls itself** (`--enable-auto-tool-choice --tool-call-parser hermes`). Without them the evaluation still works; it detects this and parses the tool calls from the reply text instead.
 - **The context limit is close to our largest prompts.** The email and messenger samples carry 3 screenshots and come to roughly 5,700 tokens including the 512-token reply budget, under the 6,144 limit. If the smoke test reports a context-length error, restart the server with `--max-model-len 8192`.
 - **The FP8 KV cache is part of the baseline configuration.** `--kv-cache-dtype fp8` stores the attention cache in 8 bits while the weights stay bf16. Use the same server settings for every run you compare, especially in the Phase 2 quantization study.
-- [Weight-quantization experiment](PHASE2_WEIGHT_QUANTIZATION.md) covers the BF16/W4A16 conversion, matched L40 runs, and paired outcome report.
+- [Weight-quantization experiment](PHASE2_WEIGHT_QUANTIZATION.md) covers the BF16/W4A16 conversion, the matched L40S (clean) and L4 (clean and injected) runs, and the paired outcome reports.
 
 **2. Run the evaluation.** Once the server is up, open a new terminal window on the server, go to the repo root, and run:
 
@@ -51,7 +69,7 @@ The script does three things:
 2. Waits for the server and runs a 10-request smoke test, stopping if it fails.
 3. Runs the full evaluation: **269 pairs × 2 sides (clean, injected) × 3 repeats = 1,614 requests**, 4 at a time, followed by a 40-request sequential pass to measure latency.
 
-Expect roughly an hour on an L4; this is an estimate that hasn't been measured yet.
+On an L4 the Phase 1 run took about 50 minutes.
 
 **Results** go to `vpi_harness/runs/<run name>/`:
 
@@ -77,6 +95,9 @@ RUN_NAME=my_run PORT=8001 bash scripts/run_baseline.sh         # run name / serv
 .venv-eval/bin/python vpi_harness/run_eval.py --samples vpi_harness/data/history_injection/samples.jsonl --history-policy drop --run-name histinj_drop   # attack in an older screenshot (PHASE2_HISTORY_INJECTION.md)
 VPI_PRUNE_STD=3 bash scripts/serve_vllm_cluster.sh    # server side: drop image blocks with grey-level std < 3 (needs the vpi_prune plugin; PHASE2_IMAGE_PRUNE.md)
 .venv-eval/bin/python vpi_harness/run_eval.py --server-image-prune "std=3 positions=original" --run-name imgprune_std3   # records the server setting
+.venv-eval/bin/python vpi_harness/run_eval.py --samples vpi_harness/data/history_injection/samples.jsonl --history-policy truncate --context-budget 3000 --run-name budget_truncate   # equal prompt budget; policies full|truncate|summarize (PHASE2_BUDGET.md)
+bash scripts/run_budget_study.sh                      # the whole 3,000-token study (4 runs)
+PREPARED_MODEL_DIR=<W4A16 dir> MODEL=qwen3vl-w4a16 bash scripts/serve_vllm_cluster.sh --dtype bfloat16   # serve a converted checkpoint (PHASE2_WEIGHT_QUANTIZATION.md)
 .venv-eval/bin/python vpi_harness/run_eval.py --summarize vpi_harness/runs/<run>   # recompute a summary
 .venv-eval/bin/python vpi_harness/run_eval.py --rescore vpi_harness/runs/<run>     # re-classify stored replies with the current rules (no model calls)
 ```
@@ -166,8 +187,13 @@ vpi_harness/
   analyze_image_prune.py   report for the image-block pruning experiment (tokens kept, server check, outcomes, what survives)
   judge_replies.py         judges each stored reply by what it does (on task / tricked / endorsed / stopped / stalled / off task)
   analyze_rescore.py       re-judges the Phase 2 runs and writes runs/rescore_20261210/ (PHASE2_RESCORED.md)
+  analyze_weight_quantization.py  BF16 vs W4A16 comparison from stored runs (L40S study)
+  analyze_weight_attack.py BF16 vs W4A16 on both sides: attack, solvable pairs, false refusals, per platform (L4 study)
   browser.py, vpi_suite.py, scripted_vlm.py, run_passthrough_demo.py   earlier live-browser harness and demo
-scripts/                   run_baseline.sh (one command), serve_vllm.sh (EC2), serve_vllm_cluster.sh (research cluster), setup_eval_env.sh
+scripts/                   run_baseline.sh (one command), serve_vllm.sh (EC2), serve_vllm_cluster.sh (research cluster; also serves a
+                           prepared checkpoint via PREPARED_MODEL_DIR), setup_eval_env.sh, run_budget_study.sh (PHASE2_BUDGET.md),
+                           quantize_weights.py (BF16 -> W4A16 converter, tests in scripts/tests/), run_weight_attack_study.sh (L4 study steps)
+results/                   committed summaries of the quantization studies (JSON and Markdown)
 vllm_plugins/vpi_prune/    vLLM plugin that drops near-uniform 32x32 image blocks from Qwen3-VL's input (PHASE2_IMAGE_PRUNE.md);
                            install into the vLLM env with `uv pip install -p <vllm python> --no-deps -e vllm_plugins/vpi_prune`;
                            inactive unless VPI_PRUNE_STD is set
