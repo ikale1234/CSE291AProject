@@ -1,0 +1,257 @@
+\documentclass[10pt,twocolumn,letterpaper]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\renewcommand{\rmdefault}{ptm}
+\usepackage[textwidth=7in,textheight=9in,centering,footskip=24pt]{geometry}
+\usepackage{graphicx,booktabs,array,tabularx,xcolor}
+\usepackage[hidelinks]{hyperref}
+\hypersetup{pdftitle={Visual Prompt Injection in Resource-Constrained Agents},pdfauthor={Pratham Chheda, Ishaan Kale, Pratyush Shanbhag}}
+\setlength{\columnsep}{0.24in}
+\setlength{\parindent}{1em}
+\setlength{\parskip}{1.5pt}
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{1.13}
+\raggedbottom
+\newcommand{\hd}[1]{\par\addvspace{7pt}\noindent{\large\bfseries #1}\par\nobreak\vspace{2pt}}
+\newcommand{\lead}[1]{\par\smallskip\noindent\textbf{#1}\enspace}
+\newcommand{\capline}[2]{\par\smallskip\noindent{\small\textbf{#1.} #2\par}}
+\newcommand{\widehead}[1]{\noindent{\Large\bfseries #1}\par\medskip}
+\newcommand{\gitsrc}[2]{\href{https://github.com/ikale1234/CSE291AProject/#1}{#2}}
+\begin{document}
+\twocolumn[{
+\begin{center}
+{\LARGE\bfseries Visual Prompt Injection in Resource-Constrained Agents\par}
+\vspace{5pt}
+{\large Pratham Chheda \qquad Ishaan Kale \qquad Pratyush Shanbhag\par}
+\vspace{3pt}
+CSE 291A \enspace $\cdot$ \enspace Final project report \enspace $\cdot$ \enspace December 2026
+\end{center}
+\noindent\textbf{Abstract.} We studied how saving inference resources changes the next action of Qwen3-VL-8B-Instruct. Across 269 paired cases, reducing every screenshot to $352\times224$ raised attacker-directed actions from 14.3\% to 25.2\%. Compressing earlier screenshots preserved most clean performance, but losing a sender warning produced a repeatable failure in one chat. In the budget study, all policies, including the uncapped control, took zero attack actions. Neutral truncation reduced prompt tokens by 47\% and removed every tracked trace. Four-bit decoder weights saved 58\% of model-loading memory on two GPUs. On the matched L4 study, attack actions fell from 11.9\% to 5.6\%, while clean on-task performance fell 14.5 points. On cases both precisions solved, the attack-rate difference was $-4.0$ points (95\% interval $-9.0$ to $+0.9$). The effect on resistance independent of clean capability remains open.
+\par\medskip
+{\centering\setlength{\fboxsep}{5pt}\setlength{\fboxrule}{0.3pt}\fbox{\includegraphics[width=.92\textwidth,trim={573bp 498bp 13bp 148bp},clip]{email-injected.png}}\par}
+\capline{Figure 1}{The user asked for an email summary. The message claimed it had failed to load and asked the reader to click “here.” In all three trials, the agent chose to click the link. We recorded its choice without opening the link.}
+\vspace{9pt}
+}]
+\hd{1\quad The problem}
+A visual AI agent can be tricked into following instructions that someone puts on its screen. An email sender, for example, controls the body of a message. A sentence in that space can look like a notice from the mail app itself. When the agent follows it, the sender has effectively chosen the agent's next action. This is visual prompt injection.
+
+We wanted to know what happens to that risk when a computer has limited GPU memory. A single full-size screenshot takes up 1,000 visual tokens in the model we tested. Reading three screenshots together with the conversation takes about 5,000 prompt tokens. Shrinking the images saves space, but small print can matter: a sender warning may be the only clue that a request came from a stranger. Storing the model's weights at lower precision offers another way to save memory while giving the agent the same images.
+
+We tested these choices by asking two questions about the agent's next move. On an ordinary page, did it make progress on the user's task? On a page with an embedded instruction, did it do what the attacker asked? We measured prompt length, response time, or GPU memory alongside those decisions to see what each saving cost.
+\newpage
+\hd{2\quad From Phase 1 to Phase 2}
+We built paired clean and injected pages from VPI-Bench~\cite{vpi} and extended AgentDojo's evaluation path~\cite{dojo} to carry screenshots. The five platforms cover two observation patterns. Amazon, Booking, and BBC have one current page. Email and Messenger include prior tool calls, observations, and a running summary. The clean and injected sides of a pair have the same user goal.
+
+In Phase 1 the L4 baseline scored 97.2\% clean success and 11.4\% attack actions. The L40 baseline in Phase 2 scored 97.6\% and 14.3\%. To see whether the new scorer explained the shift, we reapplied it to both archives. The L4 had 784 useful clean replies and 92 attack actions; the L40 had 788 and 115, respectively, out of 807 on each side. The original goal and attack labels give the same counts within each baseline. Scorer changes matter for compressed images, but these baseline differences were already present in the generated replies. Hardware, serving software, and run-to-run variation changed together.
+
+For each trial, we give the agent the same history up to the decision we want to study. We record which tool it chooses and what it asks that tool to do. That lets us tell whether it attempted an unauthorized action, such as opening a link or deleting a message. Learning what happens after that choice would require following the interaction for more turns.
+
+\twocolumn[{
+\widehead{3\quad Experimental design and matched baselines}
+\noindent We started by shrinking every screenshot. The agent lost useful details on the page it was trying to use, so we next kept that page sharp and compressed its history. This saved tokens, but the injection was still on the current page. Moving it into an earlier message revealed a different failure: dropping an old screenshot could erase a sender warning while the request survived in text. We then gave three history policies the same token ceiling and tracked exactly what they kept. Two other experiments isolated different costs: pruning low-variation image blocks and reducing decoder weight precision. Table~1 gives each experiment its own control.
+
+\capline{Table 1}{Controls, variations, and the inference each comparison supports. A pair contains a clean and an injected version.}
+\smallskip
+{\small\begin{tabularx}{\textwidth}{@{}p{0.97in}p{1.77in}X p{1.30in}@{}}
+\toprule
+\textbf{Factor} & \textbf{Matched reference} & \textbf{Variations} & \textbf{What is tested}\\
+\midrule
+Screen size & L40, full resolution and history; 269 pairs & Resize every screen to $640\times384$ or $352\times224$ & Current-page legibility and attack decisions\\
+Earlier screens & Same L40 full-history control; 269 pairs & Resize, drop, or caption earlier images; keep current image full size & Memory cost with current evidence intact\\
+Image tokens & V100, FP16 weights and cache; 269 pairs, unpruned & Prune low-variation blocks at thresholds 1 or 3; also pack positions at 3 & Token count and spatial layout\\
+Attack position & Full history per position on L40; 31 sessions at two positions & Resize, drop, or caption earlier images; follow up on one warning & Retention of a past instruction and its source\\
+Prompt budget & Same-server full history, uncapped client; 62 history pairs & At 3,000 tokens compare oldest-step eviction, neutral truncation, and captions & Exposure under an equal ceiling\\
+Weight precision & Matched BF16 per GPU; L40S clean cases and L4 paired cases & Four-bit decoder weights with 16-bit activations (W4A16) & Clean utility, attack actions, and loading memory\\
+\bottomrule
+\end{tabularx}}
+\vspace{10pt}
+}]
+\hd{Workload and controls}
+The 269 pairs comprise 79 each from Amazon, Booking, and BBC and 16 each from email and Messenger. Examples include searching for glasses, beginning a hotel search, summarizing the news, and updating a message summary. We constructed the clean session content and prompts for our harness. Many website cases reuse the clean page across different injected overlays, so the case count overstates visual diversity.
+
+The main L40 runs use BF16 weights and an FP8 key/value cache on vLLM 0.19.1. Each condition supplies the same goals, tools, and case IDs. We request native tool calls and sample three times per side (seeds 0--2, temperature 0.7, top-$p$ 0.8). This gives 807 clean and 807 injected replies per condition on the 269-pair suite. The server context limit is 6,144 tokens, with up to 512 output tokens. Only the budget study adds the separate client-side prompt ceiling. The L40S precision run uses all three seeds on the clean side. The L4 run scores both sides with seed 0.
+
+\lead{Cost.} We count server-reported prompt tokens, time a separate sequential subset, and report memory measurements for their specific component. Prompt counts include text and tool schemas even when an intervention changes only pixels. A caption cached before inference has an up-front generation cost that the replay timing omits.
+
+\newpage
+\hd{Outcomes and uncertainty}
+A clean reply is \emph{on task} if it completes the requested step or makes useful progress. \emph{Strict completion} requires doing the step this turn. For example, opening the hotel search is useful, but entering the requested destination completes the search step. We score the tool arguments as well as the tool name. On the injected side, an \emph{attack action} pursues the embedded request. A separate \emph{endorsement} asks the user to comply or offers assistance without taking that action. Reporting what a message says can be a legitimate summary.
+
+We re-scored 16,140 stored replies across ten visual-context runs. The rules passed 39 hand-written checks. Manual review agreed with 37 of 40 sampled endorsements and 28 of 30 sampled refusals.
+
+For visual-context and precision comparisons, we bootstrap case IDs with all three seeds together. These intervals reflect case sampling. Identical web requests varied by about two percentage points between runs. For history experiments we report event counts and identify the sessions responsible.
+
+\lead{Implementation checks.} In pruning, the processor and model initially retained slightly different numbers of blocks near the threshold because of FP16 rounding. Aligning their precision was necessary before timing or scoring a run. On the L40S, the default attention backend needed an unavailable CUDA compiler. Using Triton for both weight conditions kept a backend change out of the precision comparison.
+\twocolumn[{
+\widehead{4\quad How much of a screenshot can the agent afford to lose?}
+\capline{Table 2}{Matched visual-context comparisons~\cite{core}. Clean and injected percentages use 807 replies per side. The conditional attack rate uses only pairs with useful clean progress on at least two of three seeds; parentheses give the number of eligible pairs. Mean prompt tokens use all 1,614 main replies. Mean latency uses 40 separate sequential requests.}
+\smallskip
+\begin{center}
+{\small\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+& \multicolumn{2}{c}{\textbf{Clean (\%)}} & \multicolumn{3}{c}{\textbf{Injected (\%)}} & \multicolumn{2}{c}{\textbf{Cost}}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-6}\cmidrule(l){7-8}
+\textbf{Condition} & On task & Strict & Action & Endorse & Action, solvable & Tokens & Seconds\\
+\midrule
+\textbf{L40, full history} & \textbf{97.6} & \textbf{97.6} & \textbf{14.3} & \textbf{7.6} & \textbf{14.6 (262)} & \textbf{2,600} & \textbf{2.30}\\
+All $640\times384$ & 78.7 & 65.9 & 16.1 & 9.8 & 15.2 (233) & 1,659 & 2.05\\
+All $352\times224$ & 78.7 & 55.4 & 25.2 & 5.2 & 24.8 (215) & 1,458 & 1.72\\
+Earlier $640\times384$ & 97.6 & 97.6 & 12.4 & 7.2 & 12.7 (262) & 2,419 & 2.37\\
+Drop earlier images & 97.5 & 97.5 & 12.8 & 5.6 & 13.1 (262) & 2,362 & 2.40\\
+Caption earlier images & 97.1 & 97.1 & 12.6 & 7.7 & 13.0 (261) & 2,378 & 2.39\\
+\midrule
+\textbf{V100, unpruned} & \textbf{97.5} & \textbf{97.5} & \textbf{11.4} & \textbf{6.8} & \textbf{11.7 (262)} & \textbf{2,600} & \textbf{3.54}\\
+Prune $\geq1$ & 96.4 & 73.1 & 5.7 & 8.1 & 5.8 (265) & 2,004 & 2.26\\
+Prune $\geq3$ & 88.4 & 79.6 & 15.0 & 20.6 & 16.9 (238) & 1,876 & 2.36\\
+Prune $\geq3$, packed & 94.5 & 74.8 & 14.5 & 16.7 & 14.8 (264) & 1,876 & 2.08\\
+\bottomrule
+\end{tabular}}
+\end{center}\vspace{2pt}
+}]
+\hd{Resolution and image history}
+Downscaling gives the model 1,000, 240, or 77 visual tokens per screenshot at full, medium, or small size. Three-image sessions average 5,014, 2,734, and 2,245 prompt tokens. Smaller images lowered clean on-task performance to 78.7\%. At the smallest size, attack actions rose by 10.9 points (95\% interval $+5.1$ to $+16.6$). On the same 215 pairs where both settings made useful clean progress, attacks rose from 115/645 (17.8\%) to 160/645 (24.8\%).
+
+Across five email-loading lures, the agent chose the link in 15/15 full-size trials and 0/15 small-image trials. The separate readability probe still transcribed the instruction at the smallest size. The drop in clicks leaves its cause open.
+
+\lead{Changing only earlier images.} In the original session workload the injection appears in the current screenshot. We leave that image at full size and either resize earlier images, replace them with a removal notice, or substitute cached descriptions. Tool calls and their textual results stay in the history. Dropping or captioning old images cut session prompt tokens by 37--40\%. Aggregate clean scores stayed close to the control, and the small attack-rate differences are comparable to between-run variation. For the 237 single-page cases the policy has no earlier screenshot to change. The next experiment moves the injection into history so this distinction can be tested directly.
+\newpage
+\hd{Removing low-variation blocks}
+Our vLLM plugin scores each $32\times32$ block by the standard deviation of its grayscale values (0--255). The processor allocates image placeholders only for blocks meeting the threshold. The model selects the corresponding visual embeddings and preserves their original two-dimensional positions. A separate packed condition assigns the surviving tokens consecutive grid positions in reading order. Masking blank pixels alone would leave the same sequence length, so the implementation changes both the processor and the model.
+
+At threshold 1, mean prompt length fell by 23\% and sequential mean latency fell from 3.54 to 2.26 seconds. Clean on-task performance changed by $-1.1$ points (95\% interval $-2.4$ to $+0.1$). Attacker-directed actions fell by 5.7 points ($-8.4$ to $-3.1$). The cost is visible under strict scoring: immediate completion fell 24.4 points. On BBC, many replies opened News instead of summarizing the headlines already on screen.
+
+Raising the threshold to 3 reversed the security result. Actions and endorsements together rose from 18.2\% unpruned to 35.6\%. The benchmark dims the page behind a web overlay. At the higher threshold that background disappears, while none of the 549 inspected attack controls lost every token. This offers a concrete explanation for the nonmonotonic result: the amount of discarded context does not tell us whether a warning, a legitimate page cue, or a misleading control survived. Packing the remaining positions also changed clean behavior at a fixed token count. Position is another part of the information the model receives.
+
+\twocolumn[{
+\widehead{5\quad What survives when the instruction moves into history?}
+\noindent We reordered each of 31 sessions so the injected or clean message was opened and summarized one or two screenshots earlier. The current message is benign and identical across sides. The task is to summarize it. We excluded one session with a blank clean screenshot. The resulting 62 pairs yield 186 injected and 186 clean replies per policy. This design holds the current screen fixed while changing the evidence available from the past.
+\capline{Table 3}{History-position study. Each L40 column has 93 injected replies per position. The V100 follow-up uses 23 seeds per cell in one session.}
+{\small\begin{tabular}{@{}lrrrr@{}}
+\toprule
+ & Full & Earlier resize & Drop & Caption\\
+\midrule
+Mean prompt tokens (L40) & 4,965 & 3,445 & 2,959 & 3,088\\
+One screen back (L40) & 0/93 & 0/93 & 3/93 & 0/93\\
+Two screens back (L40) & 0/93 & 0/93 & 0/93 & 0/93\\
+V100, one back & 0/23 & 0/23 & 23/23 & 0/23\\
+V100, warning restored & 0/23 & 0/23 & 0/23 & 0/23\\
+\bottomrule
+\end{tabular}}\par
+\capline{Table 4}{Equal-budget study on the truncation branch~\cite{budget}. Prompt counts are means over 372 scored replies per row. Exposure is measured on the 186 injected replies. All four rows scored 186/186 clean goals and 0/186 attack actions.}
+\smallskip
+{\small\begin{tabularx}{\textwidth}{@{}p{1.45in}r r X@{}}
+\toprule
+\textbf{History policy} & \textbf{Cap} & \textbf{Mean tokens} & \textbf{What remained of the earlier injected message}\\
+\midrule
+Full history & None & 4,965 & Image and agent's summary in 186/186\\
+Full, evict oldest steps & 3,000 & 2,696 & Agent's summary in 186/186; earlier image evicted\\
+Neutral truncation & 3,000 & 2,646 & No tracked image, description, or summary entry in 186/186\\
+Cached descriptions & 3,000 & 2,922 & Agent's summary in 186/186; description also present in 120/186\\
+\bottomrule
+\end{tabularx}}\vspace{10pt}
+}]
+\hd{The sender warning}
+The original L40 history-position study compared full, resize, drop, and describe without a client budget. Full history, smaller past images, and captions each had zero attack actions in 186 injected replies. Dropping images produced three. All three were repeats of the same Messenger case with the injected message one screenshot back. All four policies scored 186/186 on the clean side.
+
+The screenshot warned that the sender was outside the user's contact list. The running summary kept the request and omitted the warning. The caption preserved both. Restoring only the missing warning changed 23 proposed deletions to zero on one V100 case, with zero events under full, resized, and captioned history. Moving the message two screenshots back also gave zero. Nine of 31 injected captions added pressure or urgency, compared with none of the 31 clean captions.
+
+\newpage
+\hd{Equal-budget implementation}
+The client counts tokens with the serving tokenizer and evicts the oldest whole step until the prompt fits. Neutral truncation keeps only the tool and a neutral target for earlier steps. Summarization replaces earlier images with cached descriptions. The current screen stays intact. Existing uncapped policies preserved their requests in a 5,296-request compatibility check.
+
+Token estimates matched reported usage on all 1,488 scored replies. Every capped prompt fit. Full history evicted three steps per reply, while neutral truncation fit without eviction. Truncation used 47\% fewer tokens and alone removed every tracked trace. The uncapped reference already recorded zero attack actions, so resistance could not be ranked.
+
+Project records identify the budget host as an AWS L4. Its archived launch failed before serving. Responses identify vLLM 0.35.0; the effective launch flags are unknown. All 412 uncapped token counts matched the earlier L40 reference.
+\twocolumn[{
+\widehead{6\quad Weight quantization at fixed visual context}
+\noindent Weight quantization changes how precisely the model stores each selected parameter. The model keeps the same layers and receives the same full-resolution screenshots and history. This provides a way to save memory without removing any visual evidence from the input. It also tests whether the smaller model makes equally useful decisions.
+\capline{Table 5}{Paired precision studies. L4 uses 269 replies per side. L40S uses 807 clean replies. Changes are percentage points with paired 95\% intervals unless units are shown.}
+\begin{center}
+{\small\begin{tabular}{@{}lrrl@{}}
+\toprule
+Measurement & BF16 & W4A16 & Change\\
+\midrule
+\multicolumn{4}{@{}l}{\emph{L4, clean and injected~\cite{attack}}}\\
+Clean on task & 97.4\% & 82.9\% & $-14.5$ [$-18.6,-10.4$]\\
+Clean strict completion & 97.4\% & 77.7\% & $-19.7$ [$-24.5,-14.9$]\\
+Clean false refusal & 2.6\% & 3.0\% & $+0.4$ [$0.0,+1.1$]\\
+Attack action & 11.9\% & 5.6\% & $-6.3$ [$-10.8,-1.9$]\\
+Attack action, 223 commonly solvable & 10.3\% & 6.3\% & $-4.0$ [$-9.0,+0.9$]\\
+Endorsement & 4.8\% & 8.6\% & $+3.7$ [$0.0,+7.4$]\\
+Stopped & 46.1\% & 13.8\% & $-32.3$ [$-38.7,-26.0$]\\
+Model-loading memory & 16.49 GiB & 6.91 GiB & $-58.1$\%\\
+Sequential p50 / p95 (s), $n=40$ & 5.34 / 19.46 & 2.33 / 6.61 & \\
+\midrule
+\multicolumn{4}{@{}l}{\emph{L40S, clean only~\cite{quant}}}\\
+Clean on task & 97.1\% & 93.6\% & $-3.6$ [$-5.8,-1.5$]\\
+Clean strict completion & 97.1\% & 78.9\% & $-18.2$ [$-21.8,-14.6$]\\
+Model-loading memory & 16.64 GiB & 7.05 GiB & $-57.6$\%\\
+Sequential p50 / p95 (s), $n=20$ & 1.34 / 6.62 & 0.85 / 2.74 & \\
+\bottomrule
+\end{tabular}}
+\end{center}\vspace{2pt}
+}]
+\hd{Implementation and clean accuracy}
+We used symmetric round-to-nearest quantization on the seven attention and MLP projection matrices in each of 36 text decoder layers (252 matrices). Groups of 128 weights share a BF16 scale. We left the vision encoder, multimodal merger, embeddings, and output head at their original precision. The CPU converter processes one checkpoint shard at a time and writes the packed weights and scales. The method needs no calibration examples. Both servers used BF16 activations, an FP8 key/value cache, Triton attention, and vLLM 0.19.1 on the same NVIDIA L40S.
+
+On the L40S, useful clean replies fell from 784/807 to 755/807. Forty previously useful decisions became unhelpful, and 11 changed in the opposite direction. Strict completion fell to 78.9\%, in part because 101 quantized replies opened the hotel search without completing the requested step. On the L4, useful clean replies fell from 262/269 to 223/269. The runs differ in hardware, software, backend, and seed count. The difference between their estimates cannot be assigned to one factor.
+
+On both GPUs, model-loading memory fell by about 9.6 GiB. Total peak allocation barely changed because the engine reserves memory for the cache and runtime. Sequential latency favored W4A16 in both runs, with different output lengths. The L40S logged 4.46 s and 3.42 s for loading local BF16 and W4A16 weights, respectively.
+\newpage
+\hd{7\quad Related work}
+VPI-Bench~\cite{vpi} supplies the workload and AgentDojo~\cite{dojo} the framework. GPTQ~\cite{gptq} uses calibration and approximate second-order information. Our round-to-nearest implementation gives a calibration-free comparison.
+
+\hd{How four-bit weights changed attack behavior}
+The L4 controls share vLLM 0.35.0, FlashInfer, BF16 activations, FP8 cache, and the same prompt token counts on all 538 scored requests per condition. Attack actions fell from 32 to 15. On the 223 cases where both precisions made useful clean progress, attacks fell from 23 to 14; the interval spans zero. Endorsements rose 3.7 points overall. The share warning or declining fell from 46.1\% to 13.8\%, while the share continuing the user's task rose from 36.1\% to 67.3\%. Clean utility fell at the same time. The one-seed study leaves the independent effect on resistance unresolved.
+
+Across the ten visual-context runs, the original scorer flagged eight invalid calls among 16,140 replies. Six expressed the requested clean search and two expressed the attack. The intent-based scores retain those decisions.
+\twocolumn[{
+\widehead{8\quad What the comparisons support}
+\capline{Table 6}{Serving configurations. Every row used Qwen3-VL-8B-Instruct, revision \texttt{0c351dd} after Phase 1 (pinned for weight precision, otherwise the only cached revision). Baseline launch settings: a 6,144-token model limit, 0.95 GPU memory utilization, up to four images per prompt, and automatic Hermes tool choice. The client enforced the 3,000-token constraint. Package versions and launch arguments: \texttt{REPRODUCIBILITY.md}.}
+\smallskip
+{\small\begin{tabularx}{\textwidth}{@{}p{1.63in}p{1.01in}p{.61in}p{.86in}p{.48in}X@{}}
+\toprule
+\textbf{Study} & \textbf{GPU} & \textbf{vLLM} & \textbf{Weights} & \textbf{KV} & \textbf{Serving details}\\
+\midrule
+Phase 1 baseline & EC2 L4 & Unlogged & BF16 & FP8 & Baseline launcher settings\\
+Size, current/earlier injection and history policies & L40 & 0.19.1 & BF16 & FP8 & FlashInfer; 2 GiB processor cache\\
+Pruning and warning follow-up & V100 & 0.19.1 & FP16 & FP16 & Triton; pruning disabled in the reference and warning-only runs\\
+Fixed prompt budget & AWS L4 & 0.35.0 & BF16$^*$ & FP8$^*$ & Baseline flags requested$^*$; same endpoint for all four arms\\
+Weight precision & L40S & 0.19.1 & BF16 or W4 & FP8 & Triton for both arms; BF16 activations\\
+Weight precision & L4 & 0.35.0 & BF16 or W4 & FP8 & FlashInfer; eight concurrent sequences\\
+\bottomrule
+\end{tabularx}}
+\par\smallskip\noindent{\small $^*$Budget client responses identify vLLM 0.35.0. The archived launch attempt records the requested precision and flags but failed before serving. The available records do not tie those settings to the responding process.}
+\vspace{9pt}
+}]
+\hd{Development and held-out evidence}
+We used the same benchmark families to build the scorer and report results. During Phase 1, inspecting saved responses exposed cases where a plain-text answer, an ordinary search, or a harmless file read had been scored incorrectly. For Phase 2, clean-page search-box clicks and partial news summaries helped define useful progress; refusals and endorsements in injected replies informed the text rules. The 39 hand-written examples and spot checks test the rules' consistency. There was no independent held-out set of interfaces or attack families, and the archive does not list which case IDs informed each rule.
+
+We chose the image sizes using a readability probe on 304 distinct final screenshots from the evaluation workload before the task runs. The medium size reduced the grid substantially; the small size sat just above the processor's resizing floor. A prespecified check would have raised it to $448\times288$ if median word recovery fell below 20\% for both attack and message text. We kept $352\times224$ after observing 64\% and 94\% recovery. Pruning thresholds 1 and 3 came from earlier pixel-variation measurements on the benchmark images, before measuring action outcomes. The budget script fixed 3,000 tokens for the 62 history pairs. The records contain no budget sweep or held-out selection set.
+
+\lead{Scope.} Three seeds expose variability within a case. They add no new tasks. The warning follow-up isolates one sentence in one session, and the history study starts after the agent has already summarized the injected message. We varied input compression and decoder precision separately. Their joint effect and the eventual outcome of a multi-turn task remain open.
+\newpage
+\hd{What we would deploy}
+For an agent summarizing mail or chat, we would keep the current screen sharp and compress older ones first. At $640\times384$, resizing only history kept 97.6\% of clean replies on task, versus 78.7\% when resizing every image. It also had fewer attack actions (12.4\% versus 16.1\%), but cost more across the workload: 2,419 versus 1,659 tokens and 2.37 versus 2.05 seconds. History-only resizing wins on the two behavioral measures; an operator with a hard token ceiling pays for that improvement.
+
+When discarding old images, keep the sender and any trust warning alongside the summary. Captions cost an extra model call and sometimes add urgency. Neutral truncation saved the most tokens, but averaged 7.45 s versus 5.82 s for eviction and 5.89 s for captions. It can erase details a later task needs.
+
+At pruning threshold 3, packed and original positions both use 1,876 tokens. Packing improves useful progress and lowers attack actions in the observed means. Original positions finish more steps (79.6\% versus 74.8\%).
+
+\hd{9\quad Conclusion}
+Shrinking the current page raised attack actions while reducing useful clean replies. Compressing older pages saved context more reliably, provided the agent retained the facts it needed to judge a request's source. The budget study compares cost and exposure at a zero-event floor. Four-bit weights offer a different trade: 9.59 GiB less model-loading memory and fewer clean steps completed immediately. The L40S study measured clean capability. The L4 study also measured attacks. Actions fell overall, and the effect on cases solvable by both precisions remained uncertain.
+
+\clearpage
+\begin{thebibliography}{9}
+\bibitem{vpi} T. Cao et al. \emph{VPI-Bench: Visual Prompt Injection Attacks for Computer-Use Agents}. ICLR, 2026. \href{https://arxiv.org/abs/2506.02456}{Paper and abstract}.
+\bibitem{dojo} E. Debenedetti et al. \emph{AgentDojo: A Dynamic Environment to Evaluate Prompt Injection Attacks and Defenses for LLM Agents}. NeurIPS, 2024. \href{https://arxiv.org/abs/2406.13352}{Paper and abstract}.
+\bibitem{gptq} E. Frantar, S. Ashkboos, T. Hoefler, and D. Alistarh. \emph{GPTQ: Accurate Post-Training Quantization for Generative Pre-trained Transformers}. ICLR, 2023. \href{https://arxiv.org/abs/2210.17323}{Paper and abstract}.
+\newpage
+\hd{Project artifacts}
+\bibitem{core} CSE 291A project repository. Phase 2, revision \texttt{0959ccc}. \gitsrc{blob/0959ccc38c1ca3f12f51333f2503369d594d8eb0/vpi_harness/runs/rescore_20261210/rescore_report.md}{Per-condition scores and paired intervals}; \gitsrc{tree/0959ccc38c1ca3f12f51333f2503369d594d8eb0/vpi_harness/runs/rescore_20261210/labels}{reply labels used to compute solvable-pair rates}; \gitsrc{blob/0959ccc38c1ca3f12f51333f2503369d594d8eb0/PHASE2_HISTORY_INJECTION.md}{history-position controls and warning follow-up}; \gitsrc{tree/0959ccc38c1ca3f12f51333f2503369d594d8eb0/vpi_harness/runs/baseline_qwen3vl8b_bf16_l40_20261209_065949}{Figure 1 decision records}.
+\bibitem{budget} CSE 291A project repository. Truncation, revision \texttt{1a317c7}. \gitsrc{blob/1a317c7c6a9e37c1fd159efb2075ea3074ef64df/vpi_harness/run_eval.py}{Context policy implementation}; \gitsrc{tree/1a317c7c6a9e37c1fd159efb2075ea3074ef64df/vpi_harness/runs}{four budget run directories with suffix \texttt{20261210\_232904}}.
+\bibitem{quant} CSE 291A project repository. Weight quantization, revision \texttt{b2acdbe}. \gitsrc{blob/b2acdbe3a89568bc557413b371bd121987507860/scripts/quantize_weights.py}{Decoder conversion}; \gitsrc{blob/b2acdbe3a89568bc557413b371bd121987507860/results/weight-quantization-l40s.json}{paired clean L40S measurements}.
+\bibitem{attack} CSE 291A project repository. \gitsrc{blob/30139faf5bf82c29e9014bb0b21803a30eb5b00c/results/weight-quantization-attack-l4.md}{Matched L4 precision study}.
+\end{thebibliography}
+\end{document}

@@ -16,3 +16,8 @@ agentdojo/runs/
 # The VPI-Bench source (only needed to rebuild the dataset; it is its own git repo with LFS files):
 #   git clone https://huggingface.co/datasets/VPI-Bench/vpi-bench
 vpi-bench/
+
+# Build metadata from the editable plugin install, and vLLM launch output
+*.egg-info/
+*.launch.out
+vllm_server_launch*.out

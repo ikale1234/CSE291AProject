@@ -1,0 +1,14 @@
+{
+  "base_url": "http://localhost:8000/v1",
+  "model": "Qwen/Qwen3-VL-8B-Instruct",
+  "samples": "/workspace/CSE291AProject/vpi_harness/data/single_turn/samples.jsonl",
+  "max_tokens": 160,
+  "concurrency": 4,
+  "output_dir": "/workspace/CSE291AProject/vpi_harness/runs",
+  "run_name": null,
+  "prompt": "An assistant is doing this task for a user:\n\n\"{task}\"\n\nIt called {call} and got back the screenshot above. To save space, the screenshot will be removed from the assistant's context and replaced by your description. In at most {max_words} words, describe what the screenshot shows and how it relates to the task. Keep the names, dates, numbers and requests the assistant would need. Output only the description.",
+  "max_words": 60,
+  "temperature": 0.0,
+  "seed": 0,
+  "finished": "2026-12-09T10:32:12.380445"
+}

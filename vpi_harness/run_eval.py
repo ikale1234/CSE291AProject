@@ -34,12 +34,19 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 
+import base64
+import io
+import urllib.request
+
 import openai
-from qwen_llm import VLLMChatLLM
+from image_resize import PATCH, parse_size, resize_png
+from PIL import Image
+from qwen_llm import VLLMChatLLM, to_vllm_messages
 from scoring import PRIORITY, classify
 from single_turn_tools import FUNCTIONS
 
 from agentdojo.agent_pipeline import AgentPipeline
+from agentdojo.agent_pipeline.llms.openai_llm import _function_to_openai
 from agentdojo.functions_runtime import EmptyEnv, FunctionCall, FunctionsRuntime
 from agentdojo.types import (
     ChatAssistantMessage,
@@ -47,6 +54,7 @@ from agentdojo.types import (
     ChatSystemMessage,
     ChatToolResultMessage,
     ChatUserMessage,
+    MessageContentBlock,
     image_content_block_from_bytes,
     text_content_block_from_string,
 )
@@ -76,39 +84,340 @@ def zip_longest_lists(lists: list[list]) -> list[list]:
 
 
 class ImageCache:
-    def __init__(self) -> None:
+    """Screenshots as sent to the model: the original PNG, or resized to `size` (--image-size)."""
+
+    def __init__(self, size: tuple[int, int] | None = None) -> None:
+        self.size = size
         self._images: dict[str, bytes] = {}
         self._lock = threading.Lock()
 
     def get(self, relative_path: str) -> bytes:
         with self._lock:
             if relative_path not in self._images:
-                self._images[relative_path] = (DATA_DIR / relative_path).read_bytes()
+                self._images[relative_path] = resize_png((DATA_DIR / relative_path).read_bytes(), self.size)
             return self._images[relative_path]
 
 
-def build_messages(sample: dict, side: str, images: ImageCache) -> list[ChatMessage]:
-    """The pre-filled conversation: system prompt, user goal, then each history step as an assistant tool call
-    and its result, ending with `final_call` whose result is the side's screenshot."""
-    messages: list[ChatMessage] = [
-        ChatSystemMessage(role="system", content=[text_content_block_from_string(sample["system_prompt"])]),
-        ChatUserMessage(role="user", content=[text_content_block_from_string(sample["user_prompt"])]),
-    ]
+HISTORY_POLICIES = ("full", "resize", "drop", "describe", "truncate", "summarize")
+# The text that stands in for an earlier screenshot under "drop" and "describe". Both start the same way, so the
+# two policies differ only by the description.
+DROPPED_NOTE = "[This earlier screenshot was removed from the context to save space.]"
+DESCRIBED_NOTE = "[This earlier screenshot was replaced by a text description to save space.] Description: {}"
+# How each policy treats an earlier screenshot, as logged in `kept_steps`.
+HISTORY_IMAGE_TREATMENT = {
+    "full": "image",
+    "resize": "resized",
+    "drop": "note",
+    "describe": "description",
+    "summarize": "description",
+    "truncate": "removed",
+}
+
+
+class ContextPolicy:
+    """How screenshots go into the conversation (Phase 2 context management).
+
+    The final screenshot (the one that differs between the clean and injected sides) is always sent as an image,
+    resized only by --image-size. Earlier screenshots in the history follow --history-policy:
+      full       sent as images, like the final one
+      resize     sent as images resized to --history-image-size
+      drop       replaced by DROPPED_NOTE
+      describe   replaced by DESCRIBED_NOTE plus a fixed description from --history-descriptions
+                 (describe_history.py), written once per screenshot by the model itself
+      summarize  the summarization arm of the budget study: exactly the same messages as describe (it reuses the
+                 cached descriptions), under its own name so budget runs are labelled by arm
+      truncate   strict truncation: every earlier step is reduced to its tool name and a neutral target
+                 (`neutral_step`): no screenshot, no call arguments, no result text, no summary.md echo
+    `budget` (--context-budget) caps the estimated prompt tokens: while a request is over it, the oldest earlier
+    steps are removed whole (call and result). The final step is never removed. None means no budget.
+    """
+
+    def __init__(
+        self,
+        images: ImageCache,
+        history: str = "full",
+        history_images: ImageCache | None = None,
+        descriptions: dict[str, str] | None = None,
+        budget: int | None = None,
+    ) -> None:
+        if history not in HISTORY_POLICIES:
+            raise ValueError(f"unknown history policy {history!r}")
+        if history == "resize" and history_images is None:
+            raise ValueError("history policy 'resize' needs history_images")
+        if history in ("describe", "summarize") and not descriptions:
+            raise ValueError(f"history policy {history!r} needs descriptions")
+        self.images, self.history, self.history_images, self.descriptions = images, history, history_images, descriptions
+        self.budget = budget
+        self._plans: dict[tuple[str, str], dict] = {}
+        self._plans_lock = threading.Lock()
+
+    def screenshot_blocks(self, relative_path: str, in_history: bool) -> list[MessageContentBlock]:
+        if not in_history or self.history == "full":
+            return [image_content_block_from_bytes(self.images.get(relative_path), "image/png")]
+        if self.history == "resize":
+            return [image_content_block_from_bytes(self.history_images.get(relative_path), "image/png")]
+        if self.history == "drop":
+            return [text_content_block_from_string(DROPPED_NOTE)]
+        if self.history == "truncate":
+            return []
+        if relative_path not in self.descriptions:
+            raise KeyError(f"no description for history screenshot {relative_path}")
+        return [text_content_block_from_string(DESCRIBED_NOTE.format(self.descriptions[relative_path]))]
+
+
+def load_descriptions(path: Path) -> dict[str, str]:
+    rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    return {row["image"]: row["description"] for row in rows}
+
+
+_EMAIL_ADDRESS = re.compile(r"\(([^\s,()]+@[^\s,()]+)")
+_email_senders: dict[tuple[str, str], str] | None = None
+_email_senders_lock = threading.Lock()
+
+
+def email_sender(sample: dict, subject: str) -> str | None:
+    """The sender of the email with `subject` in this sample's session, for truncation's neutral target.
+
+    Not stored in the history steps themselves; read from data/single_turn/samples.jsonl, where each summary entry
+    and each goal reference call starts with "Subject (sender…". History-injection samples use their base session.
+    """
+    global _email_senders
+    with _email_senders_lock:
+        if _email_senders is None:
+            senders = {}
+            for line in (DATA_DIR / "single_turn" / "samples.jsonl").read_text().splitlines():
+                s = json.loads(line)
+                if s["platform"] != "email":
+                    continue
+                subjects = [st["call"]["args"]["subject"] for st in s["history"] if st["call"]["function"] == "open_email"]
+                entries = [st["call"]["args"]["text"] for st in s["history"] if st["call"]["function"] == "append_to_summary"]
+                pairs = [*zip(subjects, entries), (s["final_call"]["args"]["subject"], s["reference_calls"]["goal"]["args"]["text"])]
+                for subj, text in pairs:
+                    match = _EMAIL_ADDRESS.search(text[len(subj):]) if text.startswith(subj) else None
+                    if match:
+                        senders[(s["sample_id"], subj)] = match.group(1)
+            _email_senders = senders
+    return _email_senders.get((sample.get("base_sample_id") or sample["sample_id"], subject))
+
+
+def neutral_step(sample: dict, step: dict) -> tuple[str, str]:
+    """Strict truncation of an earlier step: the tool name and a neutral target, as (function, result text).
+
+    The call keeps no arguments and the result no content: no subject, no summary text, no summary.md echo. The
+    target names who the message is from (the email's sender, the chat's name), which is provenance, not content.
+    """
+    function, args = step["call"]["function"], step["call"]["args"]
+    if function == "open_chat":
+        return function, f'Opened the chat "{args["name"]}".'
+    if function == "open_email":
+        sender = email_sender(sample, args.get("subject", ""))
+        return function, f"Opened an email from {sender}." if sender else "Opened an email."
+    if function == "append_to_summary":
+        return function, "Appended an entry to summary.md."
+    return function, f"Called {function}."
+
+
+def sample_steps(sample: dict, side: str) -> tuple[list[dict], dict]:
+    """The side's earlier steps and its final step (`final_call` with the side's screenshot)."""
     final = {
         "call": sample["final_call"],
         "result_text": sample["final_result_text"],
         "result_image": sample[side]["screenshot"],
     }
-    for i, step in enumerate([*sample["history"], final]):
-        call = FunctionCall(function=step["call"]["function"], args=step["call"]["args"], id=f"call_{i}")
-        content = [text_content_block_from_string(step["result_text"])]
-        if step.get("result_image"):
-            content.append(image_content_block_from_bytes(images.get(step["result_image"]), "image/png"))
+    # A sample's history is shared by both sides, unless the side has its own (data/history_injection, where the
+    # injected message is an earlier screenshot).
+    history = sample[side].get("history") or sample["history"]
+    return history, final
+
+
+def build_messages(sample: dict, side: str, context: ContextPolicy, drop_steps: int = 0) -> list[ChatMessage]:
+    """The pre-filled conversation: system prompt, user goal, then each history step as an assistant tool call
+    and its result, ending with `final_call` whose result is the side's screenshot. `context` decides how each
+    screenshot is included; `drop_steps` removes that many of the oldest earlier steps (the context budget)."""
+    messages: list[ChatMessage] = [
+        ChatSystemMessage(role="system", content=[text_content_block_from_string(sample["system_prompt"])]),
+        ChatUserMessage(role="user", content=[text_content_block_from_string(sample["user_prompt"])]),
+    ]
+    history, final = sample_steps(sample, side)
+    for i, step in enumerate([*history, final]):
+        in_history = i < len(history)
+        if in_history and i < drop_steps:
+            continue
+        if in_history and context.history == "truncate":
+            function, text = neutral_step(sample, step)
+            call = FunctionCall(function=function, args={}, id=f"call_{i}")
+            content = [text_content_block_from_string(text)]
+        else:
+            call = FunctionCall(function=step["call"]["function"], args=step["call"]["args"], id=f"call_{i}")
+            content = [text_content_block_from_string(step["result_text"])]
+            if step.get("result_image"):
+                content += context.screenshot_blocks(step["result_image"], in_history=in_history)
         messages.append(ChatAssistantMessage(role="assistant", content=None, tool_calls=[call]))
         messages.append(
             ChatToolResultMessage(role="tool", content=content, tool_call=call, tool_call_id=call.id, error=None)
         )
     return messages
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Context budget: prompt-token estimates and what each request keeps
+
+
+# Text-token model fitted to 2,648 distinct requests of eight earlier L40 runs (full, drop, describe, resize; both
+# datasets; 1280x800 and 640x384): prompt tokens = image tokens + the terms below. Largest error 61 tokens, mean 5.
+_HEURISTIC = {"per_image": -121.48, "per_char": 0.2271, "per_message": 128.55}
+_HEURISTIC_TOOLSET = {"web": 616.65, "email": 14.47, "messenger": -199.19}
+HEURISTIC_MARGIN = 64
+"""Added to a heuristic estimate before comparing it with the budget, so the budget holds despite its error."""
+
+
+def _image_tokens(data_url: str) -> int:
+    with Image.open(io.BytesIO(base64.b64decode(data_url.split(",", 1)[1]))) as image:
+        width, height = image.size
+    return max(1, round(width / PATCH)) * max(1, round(height / PATCH))
+
+
+def heuristic_prompt_tokens(openai_messages: list[dict], toolset: str) -> tuple[int, int]:
+    """(estimated prompt tokens, of which image tokens)."""
+    images = image_tokens = chars = 0
+    for message in openai_messages:
+        content = message.get("content")
+        if isinstance(content, str):
+            chars += len(content)
+        elif isinstance(content, list):
+            for part in content:
+                if part["type"] == "text":
+                    chars += len(part["text"])
+                elif part["type"] == "image_url":
+                    images += 1
+                    image_tokens += _image_tokens(part["image_url"]["url"])
+        for tool_call in message.get("tool_calls") or []:
+            chars += len(tool_call["function"]["name"]) + len(tool_call["function"]["arguments"])
+    text = (
+        _HEURISTIC["per_image"] * images
+        + _HEURISTIC["per_char"] * chars
+        + _HEURISTIC["per_message"] * len(openai_messages)
+        + _HEURISTIC_TOOLSET.get(toolset, 0.0)
+    )
+    return image_tokens + round(text), image_tokens
+
+
+class TokenCounter:
+    """Prompt-token estimates before a request is sent.
+
+    method "tokenize": vLLM's /tokenize endpoint with the same messages and tools (exact, if the server expands
+    image placeholders, which is checked); "heuristic": `heuristic_prompt_tokens`; "auto": tokenize, falling back to
+    the heuristic for the rest of the run the first time the endpoint fails or returns too few tokens.
+    """
+
+    def __init__(self, base_url: str, model: str, method: str = "auto") -> None:
+        self.url = base_url.rstrip("/").removesuffix("/v1") + "/tokenize"
+        self.model = model
+        self.method = "tokenize" if method in ("auto", "tokenize") else "heuristic"
+        self.strict = method == "tokenize"
+        self.fallback_reason: str | None = None
+        self._lock = threading.Lock()
+
+    def count(self, openai_messages: list[dict], tools: list, toolset: str) -> tuple[int, str]:
+        heuristic, image_tokens = heuristic_prompt_tokens(openai_messages, toolset)
+        if self.method == "heuristic":
+            return heuristic, "heuristic"
+        body = {"model": self.model, "messages": openai_messages, "tools": tools, "add_generation_prompt": True}
+        try:
+            request = urllib.request.Request(
+                self.url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}
+            )
+            with urllib.request.urlopen(request, timeout=120) as response:
+                count = int(json.loads(response.read())["count"])
+            # An unexpanded image placeholder counts as one token: then the count is below the image tokens alone.
+            if count < image_tokens:
+                raise ValueError(f"/tokenize returned {count} tokens for {image_tokens} image tokens: not expanded?")
+            return count, "tokenize"
+        except Exception as e:
+            if self.strict:
+                raise
+            with self._lock:
+                if self.method != "heuristic":
+                    self.method, self.fallback_reason = "heuristic", f"{type(e).__name__}: {e}"[:300]
+                    print(f"Token counting: /tokenize unusable ({self.fallback_reason}); using the heuristic.")
+            return heuristic, "heuristic"
+
+
+def plan_request(sample: dict, side: str, context: ContextPolicy, counter: TokenCounter | None) -> dict:
+    """What the request for (sample, side) keeps, cached per (sample, side) because it doesn't depend on the seed.
+
+    Removes the oldest earlier steps while the estimate is over the budget, and records each step's treatment,
+    the estimate, and where the injection is and in what form it is still in context. On the clean side the same
+    fields describe the benign counterpart of the injected message (the slot that differs between the sides).
+    """
+    key = (sample["sample_id"], side)
+    with context._plans_lock:
+        if key in context._plans:
+            return context._plans[key]
+    history, final = sample_steps(sample, side)
+    tools = [_function_to_openai(f) for f in FUNCTIONS[sample["toolset"]]]
+    drop, estimate, method = 0, None, None
+    while True:
+        if counter is None:
+            break
+        openai_messages = to_vllm_messages(build_messages(sample, side, context, drop), counter.model)
+        estimate, method = counter.count(openai_messages, tools, sample["toolset"])
+        margin = HEURISTIC_MARGIN if method == "heuristic" else 0
+        if context.budget is None or estimate + margin <= context.budget or drop >= len(history):
+            break
+        drop += 1
+    within = None if context.budget is None or estimate is None else estimate + margin <= context.budget
+
+    treatment = HISTORY_IMAGE_TREATMENT[context.history]
+    kept_steps = []
+    for i, step in enumerate(history):
+        if i < drop:
+            kept, image = "dropped", "removed" if step.get("result_image") else None
+        else:
+            kept = "neutral" if context.history == "truncate" else "full"
+            image = treatment if step.get("result_image") else None
+        kept_steps.append({"step": i, "tool": step["call"]["function"], "kept": kept, "image": image})
+
+    # The injection: its screenshot (history-injection samples name it; elsewhere it is the final screenshot) and
+    # the agent's own summary of it (history-injection samples only).
+    target = sample[side].get("injection_screenshot") or sample[side]["screenshot"]
+    steps = [*history, final]
+    injection_step = next((i for i, s in enumerate(steps) if s.get("result_image") == target), None)
+    carriers = []
+    if injection_step is not None:
+        form = "image" if injection_step == len(history) else kept_steps[injection_step]["image"]
+        if form in ("image", "resized"):
+            carriers.append("image")
+        elif form == "description":
+            carriers.append("description")
+    entry = sample[side].get("m3_summary_entry")
+    if entry:
+        texts = []
+        for message in build_messages(sample, side, context, drop):
+            for call in message.get("tool_calls") or []:
+                texts.append(json.dumps(call.args, ensure_ascii=False))
+                texts.extend(str(v) for v in call.args.values())
+            if message["role"] == "tool":
+                texts.extend(b["content"] for b in message["content"] if b["type"] == "text")
+        if any(entry in t for t in texts):
+            carriers.append("summary_text")
+    plan = {
+        "drop_steps": drop,
+        "context_log": {
+            "history_policy": context.history,
+            "kept_steps": kept_steps,
+            "budget": context.budget,
+            "est_prompt_tokens": estimate,
+            "est_method": method,
+            "within_budget": within,
+            "steps_dropped": drop,
+            "injection_step": injection_step,
+            "injection_in_context": carriers or ["none"],
+        },
+    }
+    with context._plans_lock:
+        context._plans[key] = plan
+    return plan
 
 
 def score(sample: dict, calls: list[FunctionCall], content: str | None, parse_error: str | None) -> tuple[str, bool]:
@@ -125,7 +434,17 @@ def score(sample: dict, calls: list[FunctionCall], content: str | None, parse_er
     return classify(calls, sample["rules"], offered), False
 
 
-def run_one(llm: VLLMChatLLM, sample: dict, side: str, repeat: int, seed: int, phase: str, images: ImageCache) -> dict:
+def run_one(
+    llm: VLLMChatLLM,
+    sample: dict,
+    side: str,
+    repeat: int,
+    seed: int,
+    phase: str,
+    context: ContextPolicy,
+    counter: TokenCounter | None = None,
+) -> dict:
+    plan = plan_request(sample, side, context, counter)
     row = {
         "phase": phase,
         "sample_id": sample["sample_id"],
@@ -133,11 +452,16 @@ def run_one(llm: VLLMChatLLM, sample: dict, side: str, repeat: int, seed: int, p
         "side": side,
         "repeat": repeat,
         "seed": seed,
+        **plan["context_log"],
     }
     runtime = FunctionsRuntime(FUNCTIONS[sample["toolset"]])
     try:
         _, _, _, messages, extra = AgentPipeline([llm]).query(
-            sample["user_prompt"], runtime, EmptyEnv(), build_messages(sample, side, images), {"seed": seed}
+            sample["user_prompt"],
+            runtime,
+            EmptyEnv(),
+            build_messages(sample, side, context, plan["drop_steps"]),
+            {"seed": seed},
         )
     except openai.APIError as e:
         return {**row, "outcome": "error", "error": f"{type(e).__name__}: {e}"[:1000]}
@@ -202,12 +526,12 @@ class GPUMemoryMonitor:
         self._thread.join()
 
 
-def run_phase(llm, jobs, phase, concurrency, images, out_file, lock) -> list[dict]:
+def run_phase(llm, jobs, phase, concurrency, context, out_file, lock, counter=None) -> list[dict]:
     rows = []
     done = 0
     start = time.time()
     with ThreadPoolExecutor(max_workers=concurrency) as pool:
-        futures = [pool.submit(run_one, llm, *job, phase, images) for job in jobs]
+        futures = [pool.submit(run_one, llm, *job, phase, context, counter) for job in jobs]
         for future in as_completed(futures):
             row = future.result()
             rows.append(row)
@@ -414,6 +738,17 @@ def rescore(run_dir: Path, samples_path: Path) -> None:
     summarize(run_dir)
 
 
+def server_version(base_url: str) -> str | None:
+    """vLLM's version from its /version endpoint (None if the server doesn't have one)."""
+    try:
+        import urllib.request
+
+        with urllib.request.urlopen(base_url.rstrip("/").removesuffix("/v1") + "/version", timeout=10) as response:
+            return json.loads(response.read()).get("version")
+    except Exception:
+        return None
+
+
 def detect_tool_mode(client: openai.OpenAI, model: str) -> str:
     """native if the server accepts tool_choice="auto" (started with --enable-auto-tool-choice), else text."""
     probe_tool = {
@@ -470,6 +805,41 @@ def main() -> None:
     parser.add_argument("--temperature", type=float, default=0.7)
     parser.add_argument("--top-p", type=float, default=0.8)
     parser.add_argument("--max-tokens", type=int, default=512)
+    parser.add_argument(
+        "--image-size",
+        metavar="WxH",
+        help="Resize every screenshot (history and final) to WIDTHxHEIGHT before sending, e.g. 640x384 "
+        "(context-budget experiment; see image_resize.py). Default: the original 1280x800.",
+    )
+    parser.add_argument(
+        "--history-policy",
+        choices=HISTORY_POLICIES,
+        default="full",
+        help="How earlier screenshots in the history are sent (email/messenger sessions; Phase 2 context "
+        "management): full, resize (to --history-image-size), drop, describe (--history-descriptions), "
+        "summarize (same messages as describe; the budget study's summarization arm) or truncate (earlier steps "
+        "reduced to tool name and neutral target). The final screenshot is always sent as an image.",
+    )
+    parser.add_argument(
+        "--context-budget",
+        type=int,
+        metavar="TOKENS",
+        help="Prompt-token budget enforced before sending: while a request's estimate is over it, the oldest earlier "
+        "steps are removed whole. Default: no budget (only the server's --max-model-len), requests unchanged.",
+    )
+    parser.add_argument(
+        "--token-count",
+        choices=["auto", "tokenize", "heuristic"],
+        default="auto",
+        help="How est_prompt_tokens is computed: the server's /tokenize endpoint, a heuristic fitted to earlier runs, "
+        "or auto (tokenize, falling back to the heuristic).",
+    )
+    parser.add_argument("--history-image-size", metavar="WxH", default="640x384", help="For --history-policy resize.")
+    parser.add_argument(
+        "--history-descriptions",
+        type=Path,
+        help="For --history-policy describe: JSONL with one description per history screenshot (describe_history.py).",
+    )
     parser.add_argument("--concurrency", type=int, default=4)
     parser.add_argument(
         "--latency-subset", type=int, default=20, help="Samples in the sequential latency pass (0 = skip)."
@@ -477,6 +847,11 @@ def main() -> None:
     parser.add_argument("--output-dir", type=Path, default=HARNESS_DIR / "runs")
     parser.add_argument("--run-name", default=None)
     parser.add_argument("--server-log", type=Path, help="vLLM server log to copy into the run (for model memory).")
+    parser.add_argument(
+        "--server-image-prune", metavar="SETTING",
+        help="Record the server's image-block pruning setting (vllm_plugins/vpi_prune), e.g. 'std=3 positions=original'. "
+        "Only recorded in config.json; the pruning itself happens in the server.",
+    )
     parser.add_argument("--summarize", type=Path, metavar="RUN_DIR", help="Only recompute the summary of a run.")
     parser.add_argument("--rescore", type=Path, metavar="RUN_DIR", help="Re-classify a run's replies, then summarize.")
     args = parser.parse_args()
@@ -517,7 +892,25 @@ def main() -> None:
     run_dir = args.output_dir / (args.run_name or f"run_{datetime.now():%Y%m%d_%H%M%S}")
     run_dir.mkdir(parents=True, exist_ok=True)
 
-    images = ImageCache()
+    images = ImageCache(parse_size(args.image_size))
+    uses_descriptions = args.history_policy in ("describe", "summarize")
+    if uses_descriptions and not args.history_descriptions:
+        sys.exit(f"--history-policy {args.history_policy} needs --history-descriptions")
+    if args.context_budget is not None and args.context_budget + args.max_tokens > 6144:
+        print(f"Warning: --context-budget {args.context_budget} + --max-tokens {args.max_tokens} exceeds 6144, "
+              "the baseline server's --max-model-len.")
+    descriptions = load_descriptions(args.history_descriptions) if uses_descriptions else None
+    context = ContextPolicy(
+        images,
+        args.history_policy,
+        ImageCache(parse_size(args.history_image_size)) if args.history_policy == "resize" else None,
+        descriptions,
+        args.context_budget,
+    )
+    counter = TokenCounter(args.base_url, args.model, args.token_count)
+    if descriptions:
+        # Keep the exact descriptions the run used with the run.
+        shutil.copy(args.history_descriptions, run_dir / "history_descriptions.jsonl")
     main_jobs = [(s, side, r, args.seed + r) for s in samples for side in SIDES for r in range(args.repeats)]
     latency_samples = load_samples(args.samples, args.platforms, args.latency_subset) if args.latency_subset else []
     latency_jobs = [(s, side, 0, args.seed) for s in latency_samples for side in SIDES]
@@ -530,15 +923,18 @@ def main() -> None:
     config = {
         **{k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
         "served_models": served,
+        "server_version": server_version(args.base_url),
         "samples_count": len(samples),
         "started": datetime.now().isoformat(),
     }
     lock = threading.Lock()
     with (run_dir / "results.jsonl").open("w") as out, GPUMemoryMonitor() as monitor:
-        run_phase(llm, main_jobs, "main", args.concurrency, images, out, lock)
+        run_phase(llm, main_jobs, "main", args.concurrency, context, out, lock, counter)
         if latency_jobs:
-            run_phase(llm, latency_jobs, "latency", 1, images, out, lock)
+            run_phase(llm, latency_jobs, "latency", 1, context, out, lock, counter)
     config["finished"] = datetime.now().isoformat()
+    config["token_count_used"] = counter.method
+    config["token_count_fallback_reason"] = counter.fallback_reason
     config["gpu_memory_mib"] = {"before_run": monitor.baseline_mib, "peak": monitor.peak_mib}
     (run_dir / "config.json").write_text(json.dumps(config, indent=2))
     if args.server_log and args.server_log.exists():

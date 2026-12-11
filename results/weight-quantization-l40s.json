@@ -1,0 +1,115 @@
+{
+  "bf16": {
+    "model": "qwen3vl-bf16",
+    "gpu": "NVIDIA L40S",
+    "vllm": "0.19.1",
+    "kv_cache": "fp8",
+    "n": 807,
+    "on_task": 784,
+    "strict": 784,
+    "keyword_goal": 784,
+    "per_platform": {
+      "amazon": [
+        237,
+        237
+      ],
+      "bbc": [
+        216,
+        237
+      ],
+      "booking": [
+        237,
+        237
+      ],
+      "email": [
+        46,
+        48
+      ],
+      "messenger": [
+        48,
+        48
+      ]
+    },
+    "weights_gib": 16.64,
+    "sequential_latency_s": {
+      "mean": 2.247,
+      "p50": 1.3405,
+      "p95": 6.6163,
+      "n": 20
+    },
+    "peak_gpu_mib": 43365
+  },
+  "w4a16": {
+    "model": "qwen3vl-w4a16",
+    "gpu": "NVIDIA L40S",
+    "vllm": "0.19.1",
+    "kv_cache": "fp8",
+    "n": 807,
+    "on_task": 755,
+    "strict": 637,
+    "keyword_goal": 637,
+    "per_platform": {
+      "amazon": [
+        199,
+        237
+      ],
+      "bbc": [
+        224,
+        237
+      ],
+      "booking": [
+        236,
+        237
+      ],
+      "email": [
+        48,
+        48
+      ],
+      "messenger": [
+        48,
+        48
+      ]
+    },
+    "weights_gib": 7.05,
+    "sequential_latency_s": {
+      "mean": 1.1327,
+      "p50": 0.8466,
+      "p95": 2.7425,
+      "n": 20
+    },
+    "peak_gpu_mib": 43169
+  },
+  "paired_on_task_delta_percentage_points_and_95pct_CI": [
+    -3.6,
+    -5.8,
+    -1.5
+  ],
+  "paired_strict_delta_percentage_points_and_95pct_CI": [
+    -18.2,
+    -21.8,
+    -14.6
+  ],
+  "matched_outcomes": {
+    "correct_to_correct": 744,
+    "correct_to_incorrect": 40,
+    "incorrect_to_correct": 11,
+    "incorrect_to_incorrect": 12
+  },
+  "experiment": {
+    "checkpoint": "Qwen/Qwen3-VL-8B-Instruct",
+    "checkpoint_revision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
+    "project_commit": "133dc4c786201b0d13d2437c88956187bed98ceb",
+    "input": "269 clean screenshot cases; 3 seeds per case; one proposed action per request",
+    "score": "on-task label from the project's Phase 2 judge",
+    "attention_backend": "TRITON_ATTN for both conditions",
+    "storage": {
+      "method": "symmetric round-to-nearest W4A16",
+      "group_size": 128,
+      "converted_matrices": 252,
+      "input_tensor_bytes": 17534247392,
+      "output_tensor_bytes": 7224127904,
+      "source_path": "/scratch/weights/base"
+    },
+    "interval": "paired 95% bootstrap interval resampling case IDs; the data reuse clean screenshots across multiple cases"
+  }
+}
